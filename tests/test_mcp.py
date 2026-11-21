@@ -1,17 +1,19 @@
 """T13: mcp/server.py through a real MCP stdio client. Ghidra tools run only when RK_SKIP_GHIDRA is not set."""
-import asyncio, os, sys
+import asyncio, glob, os, sys, tarfile, tempfile
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "mcp" / "server.py"
+GOLD_T5B = ROOT / "tests/golden/t5b_ntw"
 TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "dis_around", "dis_span", "dis_before",
          "decompile", "xrefs",
          "refs", "callers", "ptrs", "ops", "offset", "nav_known", "nav_card", "nav_show", "nav_search",
          "annotate_body", "symbol_get", "symbol_list", "match", "judge_run", "width",
          "rtti_classes", "rtti_vtable", "rtti_owners", "nav_tree", "nav_callers", "nav_refs", "replay", "rec_spec",
-         "entfield", "luareg", "eu5_define", "eu5_modifier_global"}
+         "entfield", "luareg", "eu5_define", "eu5_modifier_global",
+         "eu5_card", "ntw_anim", "ntw_kvmap", "ntw_kvrefs", "seen", "sentinel_hits", "haiku_stats", "fstrings"}
 
 
 async def _with_server(fn):
@@ -107,6 +109,32 @@ def test_mcp_t13_2_smoke():
         assert lua.strip() and lua != "no tables", lua[:300]
         held = await _call(s, "replay", target="ntw-1.3.0", addr="7ec560", case_dirs=[], split="held")
         assert held.startswith("error:"), held                 # held-out split is gated like the CLI
+    _run(go)
+
+
+def test_mcp_t13_3_smoke():
+    async def go(s):
+        card = await _call(s, "eu5_card", target="eu5-1.4.9", addr="0x148220f00")
+        assert "LAMBDA 148220f00" in card, card[:300]
+        assert await _call(s, "ntw_anim", target="ntw-1.3.0", anim_id="0x1fa") == "506 0x1fa RIDER_ATTACK_BLOCKED_1"
+        assert (await _call(s, "ntw_anim", target="ntw-1.3.0", anim_id="99999")).startswith("error:")
+        kv = await _call(s, "ntw_kvmap", target="ntw-1.3.0", start="0xf41d00", end="0xf41f82")
+        assert kv.strip() == (GOLD_T5B / "kvmap_fatigue.txt").read_text(encoding="utf-8").strip(), kv[:300]
+        rows = await _call(s, "ntw_kvrefs", target="ntw-1.3.0", map_path=str(GOLD_T5B / "kvmap_rules.txt"))
+        assert rows.splitlines()[0] == (GOLD_T5B / "kvrefs_rules.txt").read_text(encoding="utf-8").splitlines()[0], rows[:300]
+        rec = os.path.expanduser("~/ntw-ai-bridge/runs/rec/chaos60_1106_151603")
+        sn = await _call(s, "seen", target="ntw-1.3.0", addr="0x7ec560", rec=rec)
+        assert sn.startswith("7ec560: ") and "cases" in sn, sn[:300]
+        assert await _call(s, "sentinel_hits", target="ntw-1.3.0", rec_dir="/no/such/rec") == "no sentinel hits"
+        d = tempfile.mkdtemp()
+        with tarfile.open(ROOT / "tests/golden/fixtures/t10b5/kloop_logs.tar.gz") as tf:
+            tf.extractall(d, filter="data")
+        paths = glob.glob(str(Path(d) / "kloop_run*.log"))
+        hs = await _call(s, "haiku_stats", target="ntw-1.3.0", paths=paths)
+        want = (ROOT / "tests/golden/t10b5/haiku_all.stdout").read_text(encoding="utf-8").strip()
+        assert hs == want, hs[:300]
+        fs = await _call(s, "fstrings", target="eu5-1.4.9", addrs=["0x140ef21e0"])
+        assert fs.startswith("0x140ef21e0 ["), fs[:300]
     _run(go)
 
 

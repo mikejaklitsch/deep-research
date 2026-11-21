@@ -27,6 +27,11 @@ from rekit.judge import retwidth  # noqa: E402
 from rekit import rtti as rtti_mod  # noqa: E402
 from rekit.pe import for_target  # noqa: E402
 from rekit.plugins import eu5 as eu5_plugin  # noqa: E402
+from rekit.plugins import ntw as ntw_plugin  # noqa: E402
+from rekit.judge import seen as judge_seen  # noqa: E402
+from rekit.judge import sentinel as judge_sentinel  # noqa: E402
+from rekit.judge import stats as judge_stats  # noqa: E402
+from rekit import bench as bench_mod  # noqa: E402
 
 mcp = FastMCP("rekit", log_level="WARNING")
 
@@ -422,6 +427,70 @@ def eu5_modifier_global(target: str, grep: str = "") -> str:
     rows = [f"0x{va}\t{name}" for va, name in sorted(g.items(), key=lambda kv: int(kv[0], 16))
             if grep.lower() in name.lower()]
     return _limited(rows, 500, "no modifier globals")
+
+
+# ---- T13.3: eu5 card, ntw anim and kv readers, judge seen / sentinel hits / stats, bench fstrings -----------------
+
+
+@tool
+def eu5_card(target: str, addr: str) -> str:
+    """EU5 lambda card for one address: LAMBDA line, captured p values, labelled callees and the decompiled body.
+    Starts a Ghidra decompile when the function has none yet."""
+    return eu5_plugin.card_text(_target(target), [_va(addr)]).rstrip()
+
+
+@tool
+def ntw_anim(target: str, anim_id: str) -> str:
+    """NTW animation name for an id (hex like 0x1fa or decimal like 506), from the table next to RIDER_ATTACK_BLOCKED_1."""
+    key = int(anim_id, 0)
+    names = ntw_plugin.anim_table(_pe(target))
+    if key not in names:
+        raise ValueError(f"no animation id {key}")
+    return f"{key} 0x{key:x} {names[key]}"
+
+
+@tool
+def ntw_kvmap(target: str, start: str, end: str) -> str:
+    """Name to slot offset pairs in one kv block builder, scanned over [start, end): 'name 0xoff' lines."""
+    return "\n".join(ntw_plugin.kvmap(_pe(target), _va(start), _va(end))) or "no slots"
+
+
+@tool
+def ntw_kvrefs(target: str, map_path: str, mind: int = 3, limit: int = 100) -> str:
+    """Functions ranked by the distinct kv constants they touch, using a kv map file of 'name 0xoff' lines (the
+    kvmap output). Rows: 'address count names'; at least mind distinct names per row."""
+    slots = ntw_plugin.slot_dict(Path(map_path))
+    return _limited(ntw_plugin.kvrefs(_pe(target), slots, mind=mind), limit, "no functions")
+
+
+@tool
+def seen(target: str, addr: str, rec: str, paths: list[str] = []) -> str:
+    """Values the recorded inputs took across one function's cases. rec is comma-separated recording folders. With no
+    paths: each entry path with its distinct-value count (few = a likely gate). With paths: each one's value counts."""
+    return judge_seen.text(_target(target), f"{_va(addr):x}", rec, paths).rstrip()
+
+
+@tool
+def sentinel_hits(target: str, rec_dir: str) -> str:
+    """Sentinel trap hits in one recording folder: 'function block count' rows from ai_sentinel.txt. The target is
+    checked for its name only; the hits come from the folder."""
+    _target(target)
+    rows = judge_sentinel.hits(rec_dir)
+    return "\n".join(f"{fn} {b} {n}" for fn, b, n in rows) or "no sentinel hits"
+
+
+@tool
+def haiku_stats(target: str, paths: list[str], since: int = 0) -> str:
+    """Translation pass totals per recorder era over kloop log files (runs 14 and up are the new recorder). Only
+    runs numbered since or higher count. The target is checked for its name only."""
+    _target(target)
+    return "\n".join(judge_stats.haiku_lines(judge_stats.haiku(paths, since=since)))
+
+
+@tool
+def fstrings(target: str, addrs: list[str]) -> str:
+    """For each address: the function containing it and its distinct printable strings referenced inside it."""
+    return "\n".join(bench_mod.fstrings(_pe(target), [_va(a) for a in addrs]))
 
 
 if __name__ == "__main__":
