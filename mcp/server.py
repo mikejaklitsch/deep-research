@@ -6,6 +6,7 @@ Every tool takes the target name first (rekit.target.names()) and returns plain 
 starting with "error:" instead of failing the call. Nothing is written to stdout here: stdout carries the protocol.
 """
 import functools
+import os
 import sys
 from pathlib import Path
 
@@ -20,8 +21,12 @@ from rekit import match as matcher  # noqa: E402
 from rekit import target as T  # noqa: E402
 from rekit.cli import fmt, hexaddr  # noqa: E402
 from rekit.judge import core as judge_core  # noqa: E402
+from rekit.judge import replay as judge_replay  # noqa: E402
+from rekit.judge import rec as judge_rec  # noqa: E402
 from rekit.judge import retwidth  # noqa: E402
+from rekit import rtti as rtti_mod  # noqa: E402
 from rekit.pe import for_target  # noqa: E402
+from rekit.plugins import eu5 as eu5_plugin  # noqa: E402
 
 mcp = FastMCP("rekit", log_level="WARNING")
 
@@ -297,6 +302,126 @@ def width(target: str, addr: str) -> str:
     """Return width of the function at addr: u8 (AL only), u32 (all of EAX) or ? (unclear)."""
     va = _va(addr)
     return f"{va:x} {retwidth.width(_pe(target), va)}"
+
+
+# ---- T13.2: rtti, nav graph, replay, rec spec, scan ports, eu5 define and modifier lookups ------------------------------
+
+
+def _limited(rows, limit, empty):
+    shown = rows[:limit]
+    if len(rows) > limit:
+        shown.append(f"... {len(rows) - limit} more; narrow the filter")
+    return "\n".join(shown) or empty
+
+
+@tool
+def rtti_classes(target: str, grep: str = "", limit: int = 200) -> str:
+    """MSVC RTTI class keys with their vtable VAs, only keys containing grep (case-insensitive), at most limit rows."""
+    t = _target(target)
+    rows = [f"{name} " + " ".join(fmt(v) for v in vts)
+            for name, vts in rtti_mod.classes(for_target(t), t.work_dir() / "rtti.json").items()
+            if grep.lower() in name.lower()]
+    return _limited(rows, limit, "no classes")
+
+
+@tool
+def rtti_vtable(target: str, name: str) -> str:
+    """Vtable VAs of one RTTI class and the function VAs in each vtable's slots."""
+    t = _target(target)
+    rows = rtti_mod.vtable(for_target(t), name, t.work_dir() / "rtti.json")
+    if not rows:
+        raise KeyError(f"no vtable for class {name!r}")
+    return "\n".join(f"{fmt(vt)} " + " ".join(fmt(s) for s in slots) for vt, slots in rows)
+
+
+@tool
+def rtti_owners(target: str, addr: str) -> str:
+    """Vtable slots that hold the function at addr: 'class vtable VA slot index'."""
+    va = _va(addr)
+    t = _target(target)
+    rows = rtti_mod.owners(for_target(t), va, t.work_dir() / "rtti.json")
+    return "\n".join(f"{n} vtable {fmt(vt)} slot {k}" for n, vt, k in rows) or "no vtable slot holds it"
+
+
+@tool
+def nav_tree(target: str, addr: str, depth: int = 3) -> str:
+    """Call tree below the function at addr, one line each; a function already printed is marked (above)."""
+    return nav.tree(_index(target), _va(addr), depth)
+
+
+@tool
+def nav_callers(target: str, addr: str) -> str:
+    """Functions that call the function at addr, labelled from the navigator index."""
+    return nav.callers(_index(target), _va(addr))
+
+
+@tool
+def nav_refs(target: str, addr: str) -> str:
+    """Every mention of the function at addr in the notes and mention files: file:line: text."""
+    return nav.refs(_index(target), _va(addr))
+
+
+@tool
+def replay(target: str, addr: str, case_dirs: list[str], split: str = "dev") -> str:
+    """Replay a function's recorded NTW cases through its registered kernel and give the verdict (PASS, missing_input
+    or FAIL). case_dirs are recording folders, e.g. ~/ntw-ai-bridge/runs/rec/<folder>. split 'held' and 'all' need
+    REPLAY_LEAD=1 in the server environment, as the CLI does."""
+    if split not in ("dev", "held", "all"):
+        raise ValueError("split must be dev, held or all")
+    if split != "dev" and os.environ.get("REPLAY_LEAD") != "1":
+        raise ValueError("held-out cases are for the lead's acceptance run only (REPLAY_LEAD=1)")
+    t = _target(target)
+    try:
+        out = judge_replay.replay(t, addr, case_dirs, split=split)
+    except SystemExit as e:              # the replay raises SystemExit for an unregistered address or no cases
+        raise ValueError(str(e)) from e
+    fk = out["fail_kinds"]
+    lines = [f"{out['fn']} {split}: {out['pass']}/{out['cases']} pass {judge_replay.verdict(out)}"
+             + (f"; fails {fk}" if fk else "")
+             + (f"; blocks run {out['blocks_run']}/{out['blocks']}" if out["blocks"] else "")]
+    if out["blocks_never_run"]:
+        lines.append("blocks never run: " + " ".join(out["blocks_never_run"][:12]))
+    for f in out["fails"]:
+        lines.append(f"case {f['case']['id']}: " + "; ".join(f"{k} {d}" for k, d in f["problems"][:3]))
+    return "\n".join(lines)
+
+
+@tool
+def rec_spec(target: str, addrs: list[str], callees: bool = False) -> str:
+    """Recorder spec text for the functions at addrs, built from their Ghidra decompiles. Nothing is written by this
+    tool except the module's own caches."""
+    return judge_rec.spec(_target(target), [_va(a) for a in addrs], callees=callees) or "no spec"
+
+
+@tool
+def entfield(target: str, ptr: str, fields: list[str], calls: bool = False) -> str:
+    """32-bit NTW: reads of [REG + field] within 16 instructions after each load of [X + ptr] (ptr is an offset such as
+    0x1e8). calls also lists the functions the pointer is passed to, with their field reads."""
+    return "\n".join(scan.entfield(_pe(target), _va(ptr), [_va(f) for f in fields], calls=calls)) or "no matches"
+
+
+@tool
+def luareg(target: str) -> str:
+    """luaL_Reg-style name and function tables in the data sections: each run of name and function pairs."""
+    return "\n".join(scan.lua_tables(_pe(target))) or "no tables"
+
+
+@tool
+def eu5_define(target: str, grep: str = "") -> str:
+    """EU5 define values as 'VA<TAB>NAMESPACE.NAME' from the define registrations, only names containing grep."""
+    d = eu5_plugin.defines(_pe(target))
+    rows = [f"{va}\t{name}" for va, name in sorted(d.items(), key=lambda kv: int(kv[0], 16))
+            if grep.lower() in name.lower()]
+    return _limited(rows, 500, "no defines")
+
+
+@tool
+def eu5_modifier_global(target: str, grep: str = "") -> str:
+    """EU5 modifier id globals as 'VA<TAB>name' from the registrar calls, only names containing grep."""
+    g = eu5_plugin.modifier_globals(_pe(target))
+    rows = [f"0x{va}\t{name}" for va, name in sorted(g.items(), key=lambda kv: int(kv[0], 16))
+            if grep.lower() in name.lower()]
+    return _limited(rows, 500, "no modifier globals")
 
 
 if __name__ == "__main__":

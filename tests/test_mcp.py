@@ -9,7 +9,9 @@ SERVER = ROOT / "mcp" / "server.py"
 TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "dis_around", "dis_span", "dis_before",
          "decompile", "xrefs",
          "refs", "callers", "ptrs", "ops", "offset", "nav_known", "nav_card", "nav_show", "nav_search",
-         "annotate_body", "symbol_get", "symbol_list", "match", "judge_run", "width"}
+         "annotate_body", "symbol_get", "symbol_list", "match", "judge_run", "width",
+         "rtti_classes", "rtti_vtable", "rtti_owners", "nav_tree", "nav_callers", "nav_refs", "replay", "rec_spec",
+         "entfield", "luareg", "eu5_define", "eu5_modifier_global"}
 
 
 async def _with_server(fn):
@@ -89,6 +91,22 @@ def test_mcp_new_tools_smoke():
         assert w.endswith(" u8"), w
         bad = await _call(s, "nav_card", target="no-such-target", addr="0x1000")
         assert bad.startswith("error:"), bad
+    _run(go)
+
+
+def test_mcp_t13_2_smoke():
+    async def go(s):
+        tree = await _call(s, "nav_tree", target="ntw-1.3.0", addr="0x7ee750")
+        assert "7ee750" in tree, tree[:300]
+        cls = await _call(s, "rtti_classes", target="eu5-1.4.9", grep="CJominiTrigger")
+        assert cls != "no classes" and "CJominiTrigger" in cls, cls[:300]
+        rep = await _call(s, "replay", target="ntw-1.3.0", addr="7ec560",
+                          case_dirs=[os.path.expanduser("~/ntw-ai-bridge/runs/rec/chaos60_1106_151603")])
+        assert "PASS" in rep, rep[:300]
+        lua = await _call(s, "luareg", target="ntw-1.3.0")
+        assert lua.strip() and lua != "no tables", lua[:300]
+        held = await _call(s, "replay", target="ntw-1.3.0", addr="7ec560", case_dirs=[], split="held")
+        assert held.startswith("error:"), held                 # held-out split is gated like the CLI
     _run(go)
 
 
