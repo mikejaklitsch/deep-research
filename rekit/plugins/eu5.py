@@ -8,8 +8,11 @@ Ported from tools/eu5re/defines.py and tools/eu5re/modnames.py (goldens: tests/g
 decoded with capstone; here the instruction boundary and length come from rekit.scan.containing.
 """
 import json
+import os
 import re
 
+from .. import annotate as A
+from .. import ghidra as G
 from .. import pe as PE
 from .. import scan as SC
 
@@ -120,3 +123,61 @@ def register(ann, t):
         table.setdefault(int(k, 16), "modifier " + v)
     ann.global_hooks.append(define_hook(table))
     ann.magic.update(MAGIC)
+
+
+# ---- lambda card (T7d; old tools/eu5re/card.py) ---------------------------------------------------------------------
+CARD_NOTE = ("NOTE: Ghidra splits stack arrays. A local declared right after an array can be one of its slots:\n"
+             "  alStack_170[3] and lStack_158 are the same slot (0x170 - 0x158 = 0x18 = 3 * 8). Writes to it set that p.\n")
+USED = {0: "p0", 1: "p0", 2: "p0 p1 p2 p3", 3: "p0 p1 p2", 4: "p0 p1 p2 p3", 5: "p0 p1 p2 p3 p4"}
+CARD_CALL_RE = re.compile(r"FUN_(1[0-9a-f]{8})")
+
+
+def _cases(t):
+    """The case index {hex addr: [[kind, [p...]], ...]} from index.json in the target's [data] cases dir, or {}."""
+    d = t.data_path("cases")
+    p = d / "index.json" if d else None
+    return json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else {}
+
+
+def _decompiled(t, a):
+    """Raw Ghidra text of f_<a>.c; one Ghidra session when it is missing, unless RK_SKIP_GHIDRA is set. None if absent."""
+    f = t.gpath("out") / f"f_{a:x}.c"
+    if not f.exists() and not os.environ.get("RK_SKIP_GHIDRA"):
+        G.decompile(t, [a])
+    return f.read_text(encoding="utf-8", errors="replace") if f.exists() else None
+
+
+def card(t, addr, cases=None):
+    """Card block for one lambda (no header): LAMBDA line, captured p values, labelled callees, decompile body.
+    cases defaults to _cases(t)."""
+    cases = _cases(t) if cases is None else cases
+    a = f"{addr:x}"
+    rows = [(k, [int(v) for v in p]) for k, p in cases.get(a, [])]
+    kind = rows[0][0] if rows else "?"
+    L = [f"LAMBDA {a}  kind {kind}  return {USED.get(kind, '?')} (2^30 fixed point, 1.0 = 0x40000000)"]
+    for _, p in rows[:4]:
+        L.append("  case p: " + " ".join(f"{v / (1 << 30):.6g}" for v in p[:5]))
+    raw = _decompiled(t, addr)
+    if raw is None:
+        return "\n".join(L + [f"(no decompile: Ghidra wrote no f_{a}.c)"])
+    ann = A.for_target(t)
+    body = ann.body(ann.globals_(raw))
+    for c in sorted(set(CARD_CALL_RE.findall("\n".join(body))) - {a}):
+        lab = ann.symbols.label(int(c, 16))
+        L.append(f"  callee {c}: {lab or 'unlabelled: call it with x.call(0x' + c + ', ...)'}")
+    return "\n".join(L + body)
+
+
+def card_text(t, addrs, cases=None):
+    """What `rk eu5 card` prints: the NOTE once, then one card per address, each followed by a blank line."""
+    return CARD_NOTE + "".join(card(t, a, cases) + "\n\n" for a in addrs)
+
+
+def add_cli(sub):
+    from ..cli import hexaddr
+    from .. import target as T
+    p = sub.add_parser("eu5", help="EU5 views: card (lambda card)")
+    s = p.add_subparsers(dest="cmd", required=True)
+    c = s.add_parser("card", help="EU5 lambda card: kind, captured p values, labelled callees, decompile body")
+    c.add_argument("addrs", nargs="+")
+    c.set_defaults(func=lambda a: print(card_text(T.load(a.target), [hexaddr(x) for x in a.addrs]), end=""))
