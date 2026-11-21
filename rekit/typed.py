@@ -12,9 +12,13 @@ are M meanings). Writes fields.tsv, conflicts.txt and verified.txt into out_dir.
 import collections
 import glob
 import re
+import struct
 from pathlib import Path
 
+import numpy as np
+
 from . import target as T
+from .pe import for_target
 
 STRUCT = {"unit": "Unit", "group": "Group", "soldier": "Soldier", "entity": "Entity", "behaviour": "Behaviour",
           "fire_cmd": "FireCmd", "melee_cmd": "MeleeCmd", "missile_cmd": "MissileCmd", "stats": "UnitStats",
@@ -137,3 +141,103 @@ def add_cli(sub):
     c.add_argument("--fields", help="fields directory (default: the target's data.fields)")
     c.add_argument("--out", required=True, help="directory to write the three files into")
     c.set_defaults(func=merge)
+
+    def vtables(a):
+        if not (a.show or a.out):
+            raise ValueError("typed vtables: --out is required unless --show")
+        t = T.load(a.target)
+        pe = for_target(t)
+        vt = load_vtable_map(T.ROOT / "targets" / t.name / "vtable_structs.tsv")
+        summary = write_vtable_sigs(pe, vt, a.out) if a.out else None
+        if a.show:
+            print(vtable_show(pe, vt), end="")
+        else:
+            print(summary)
+    c = p.add_parser("vtables", help="this-type signatures of the methods in known vtables (sigs_vtable.tsv)")
+    c.add_argument("--out", help="file to write the signatures into (required unless --show)")
+    c.add_argument("--show", action="store_true", help="print the per-vtable slot counts and the summary")
+    c.set_defaults(func=vtables)
+
+
+# ---- vtables (port of ntw-ai-bridge tools/vtables.py) -------------------------------------------------------------
+BODY = {"Soldier", "Gun", "Team", "Entity"}  # men, horses, guns, limber teams share a body base (50+ common methods)
+
+
+def load_vtable_map(path):
+    """{vtable VA: struct name} from a vtable_structs.tsv file (file order kept)."""
+    vt = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        a, name = line.split("\t")
+        vt[int(a, 16)] = name.strip()
+    return vt
+
+
+def _vtable_scan(pe, vt_map):
+    """(rows, slot lines, vtable start count, summary line) for the vtables in vt_map."""
+    text = pe.text()
+    tsize = min(text.vsize, text.raw_size)          # the script read .text as min(vsize, raw size)
+    tb = pe.bytes_of(text)[:tsize]
+    code_lo = pe.base + text.rva
+
+    def is_code(v):
+        return v is not None and code_lo <= v < code_lo + tsize
+
+    def dword(va):
+        for s in pe.sections:
+            lo = pe.base + s.rva
+            if lo <= va < lo + min(s.vsize, s.raw_size):
+                return pe.u32(va)
+        return None
+
+    # every vtable start: imm32 stored by "mov dword [reg(+disp8)], imm32" in .text that points at a code pointer
+    starts = set(vt_map)
+    for i in np.flatnonzero(pe.array(text)[:tsize] == 0xC7).tolist():
+        m = tb[i + 1] if i + 1 < tsize else 0
+        imm = None
+        if m in (0, 1, 2, 3, 6, 7):
+            imm = struct.unpack_from("<I", tb, i + 2)[0] if i + 6 <= tsize else None
+        elif 0x40 <= m <= 0x47 and m not in (0x44, 0x45):
+            imm = struct.unpack_from("<I", tb, i + 3)[0] if i + 7 <= tsize else None
+        if imm and not is_code(imm) and is_code(dword(imm)):
+            starts.add(imm)
+
+    owner, slots, slot_lines = {}, {}, []
+    for vt, s in vt_map.items():
+        i = 0
+        while i < 400:
+            v = dword(vt + 4 * i)
+            if not is_code(v) or (i and vt + 4 * i in starts):
+                break
+            owner.setdefault(v, set()).add(s)
+            slots.setdefault(v, []).append(f"{vt:x}+{4 * i:x}")
+            i += 1
+        slot_lines.append(f"{vt:x} {s}: {i} slots")
+    for o in owner.values():
+        if len(o) > 1 and o <= BODY:
+            o.clear()
+            o.add("Soldier")                        # Soldier doubles as the body base type
+    rows = [f"{a:x}\tthis\t{next(iter(o))}\tvt:{slots[a][0]}" for a, o in sorted(owner.items()) if len(o) == 1]
+    counts = collections.Counter(next(iter(o)) for o in owner.values() if len(o) == 1)
+    summary = (f"{len(rows)} methods typed; {sum(len(o) > 1 for o in owner.values())} shared base methods skipped; "
+               f"{dict(counts)}")
+    return rows, slot_lines, len(starts), summary
+
+
+def vtable_sigs(pe, vt_map):
+    """Rows 'addr<TAB>this<TAB>Struct<TAB>vt:VTABLE+slot' for every method typed by one vtable."""
+    return _vtable_scan(pe, vt_map)[0]
+
+
+def vtable_show(pe, vt_map):
+    """The --show text: slot count per vtable, the vtable start count and the summary line."""
+    _, slot_lines, nstarts, summary = _vtable_scan(pe, vt_map)
+    return "\n".join(slot_lines + [f"{nstarts} vtable starts found", summary]) + "\n"
+
+
+def write_vtable_sigs(pe, vt_map, out_file):
+    """Write sigs_vtable.tsv to out_file; returns the summary line."""
+    rows, _, _, summary = _vtable_scan(pe, vt_map)
+    Path(out_file).write_bytes(("\n".join(rows) + "\n").encode("utf-8"))
+    return summary
