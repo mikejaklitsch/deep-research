@@ -296,12 +296,18 @@ def modifier_text(pe, key):
     return [f"0x{k:x}\t{v}" for k, v in rows]
 
 
-def define_value_text(pe, ns, name):
-    """Lines of define_value(pe, ns, name): each global with its ref count and functions, then the vtable slots."""
+DEFINE_VALUE_FUNCS_SHOWN = 12
+
+
+def define_value_text(pe, ns, name, full=False):
+    """Lines of define_value(pe, ns, name): each global with its ref count and functions, then the vtable slots.
+    Shows at most DEFINE_VALUE_FUNCS_SHOWN function addresses per global unless full is True."""
     d = define_value(pe, ns, name)
     out = []
     for va, g in d["globals"].items():
-        out.append(f"{va}\trefs {g['refs']}\tfuncs {' '.join(g['funcs'])}".rstrip())
+        fns = g["funcs"] if full else g["funcs"][:DEFINE_VALUE_FUNCS_SHOWN]
+        more = "" if full or len(g["funcs"]) <= DEFINE_VALUE_FUNCS_SHOWN else f" ... (+{len(g['funcs']) - DEFINE_VALUE_FUNCS_SHOWN} more)"
+        out.append(f"{va}\trefs {g['refs']}\tfuncs {' '.join(fns)}{more}".rstrip())
     for vt, rows in d["vtables"].items():
         out.append(f"vtable {vt}")
         for k, fn, ops in rows:
@@ -326,6 +332,7 @@ def add_cli(sub):
     v = s.add_parser("define-value", help="where a define's value lives: globals with refs and functions, vtable slots")
     v.add_argument("ns")
     v.add_argument("name")
-    v.set_defaults(func=lambda a: print("\n".join(define_value_text(PE.for_target(T.load(a.target)), a.ns, a.name))))
+    v.add_argument("--all", action="store_true", help="list every referencing function, not the first 12 per global")
+    v.set_defaults(func=lambda a: print("\n".join(define_value_text(PE.for_target(T.load(a.target)), a.ns, a.name, full=a.all))))
     h = s.add_parser("hidden-defines", help="defines the engine registers that no vanilla defines file declares")
     h.set_defaults(func=lambda a: print("\n".join(hidden_defines(PE.for_target(T.load(a.target)), T.load(a.target).data_path("vanilla_game"))) or "no hidden defines"))

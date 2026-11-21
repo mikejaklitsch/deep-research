@@ -510,8 +510,8 @@ def eu5_modifier(target: str, key: str) -> str:
 
 @tool
 def eu5_define_value(target: str, ns: str, name: str) -> str:
-    """Where a define's value lives: its globals with ref counts and functions, then the vtable slots (capped at 200 lines)."""
-    return _limited(eu5_plugin.define_value_text(_pe(target), ns, name), 200, "no define value")
+    """Where a define's value lives: its globals with ref counts and up to 12 functions each (then '... (+N more)'), then the vtable slots (capped at 200 lines)."""
+    return _limited(eu5_plugin.define_value_text(_pe(target), ns, name, full=False), 200, "no define value")
 
 
 @tool

@@ -78,6 +78,23 @@ def test_cli_define_value_text():
     assert any(ln.startswith("vtable 0x") for ln in lines)
 
 
+def test_cli_define_value_text_truncates_funcs():
+    pe = PE.for_target(T.load("eu5-1.4.9"))
+    live = E.define_value(pe, "NAI", "AI_LOCAL_POPULATION_CAPACITY_UTILITY")["globals"]
+    short = E.define_value_text(pe, "NAI", "AI_LOCAL_POPULATION_CAPACITY_UTILITY")
+    full = E.define_value_text(pe, "NAI", "AI_LOCAL_POPULATION_CAPACITY_UTILITY", full=True)
+    assert any(len(g["funcs"]) > E.DEFINE_VALUE_FUNCS_SHOWN for g in live.values())
+    for ln in short:
+        if ln.startswith("0x") and "\tfuncs " in ln:
+            va = ln.split("\t")[0]
+            n = len(live[va]["funcs"])
+            shown = ln.split("\tfuncs ")[1].split(" ... ")[0].split()
+            assert len(shown) == min(n, E.DEFINE_VALUE_FUNCS_SHOWN)
+            assert (" ... (+%d more)" % (n - 12) in ln) == (n > 12)
+    assert sum(len(ln) for ln in short) < sum(len(ln) for ln in full)
+    assert any(ln.startswith("vtable 0x") for ln in short)
+
+
 def test_cli_hidden_defines_text():
     t = T.load("eu5-1.4.9")
     assert E.hidden_defines(PE.for_target(t), t.data_path("vanilla_game")) == _golden("hidden_defines_149.json")["hidden"]
