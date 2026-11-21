@@ -17,7 +17,7 @@ MODULES = ["pe", "disasm", "ghidra", "scan", "symbols", "annotate", "emu", "type
            "judge.retwidth", "judge.core", "judge.rec", "judge.replay",
            "frida", "waves",
            "judge.seen", "judge.sentinel", "plugins.eu5", "judge.stats", "bench",
-           "judge.spec_repair", "judge.mutate", "plugins.ntw", "judge.kloop"]
+           "judge.spec_repair", "judge.mutate", "plugins.ntw", "judge.kloop", "typed_build"]
 
 
 def hexaddr(s):
