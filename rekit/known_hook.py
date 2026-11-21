@@ -7,15 +7,15 @@ FUN_ names count anywhere. NTW: 0x-prefixed or bare 6-7 hex only when the input 
 the Research / lab paths. Other games (EU5): FUN_ names and 0x-prefixed addresses. NTW is skipped under an EU5 folder.
 Targets are listed newest first, so when two builds of one game claim the same address the newer build wins.
 Shown addresses are kept in /dev/shm/ntw-known/<session_id>. Prints nothing and exits 0 when there is nothing to add.
-Hook command (not installed yet, T7c): python3 -m rekit.known_hook, run from the Deep Research root.
+Hook command (settings.json PreToolUse): PYTHONPATH=<Deep Research> <rekit venv python> -m rekit.known_hook.
+Speed: it runs on every tool call, so nav and numpy load only when the input may name an address, and a target's
+function index is built only when the text names an address inside that target's range (read from the PE header).
 """
 import json
 import os
 import re
 import sys
-
-from . import nav
-from . import target as T
+from types import SimpleNamespace
 
 PRE = re.compile(r"(?i)FUN_[0-9a-f]{8,9}|0x[0-9a-f]{9}\b")
 BARE = re.compile(r"(?i)\b(0x)?[0-9a-f]{6,7}\b")
@@ -36,11 +36,29 @@ def _targets_for(cwd, targets):
     return list(targets)
 
 
+def _range(t):
+    """Cheap stand-in for nav.Index in nav.addrs_in (lo, hi, hexw): [data] addr_range, else the PE header ImageBase
+    plus module_size. None when the exe cannot be read."""
+    lo, hi = t.data.get("addr_range", [0, 0]) or [0, 0]
+    if not hi:
+        from .pe import image_base
+        try:
+            base = image_base(t.exe)
+        except (OSError, ValueError):
+            return None
+        lo, hi = base + 0x1000, base + t.module_size
+    return SimpleNamespace(lo=lo, hi=hi, hexw=len(f"{hi - 1:x}"))
+
+
 def found(text, targets):
     """[(index, function entry, address)] for each address the text names, claimed by the first target that has it."""
+    from . import nav
     ctx = bool(CTX.search(text))
     out, claimed = [], set()
     for t in targets:
+        r = _range(t)
+        if r is not None and set(nav.addrs_in(r, text, bare=ctx if t.game == "ntw" else False)) <= claimed:
+            continue                            # names nothing in this target, or a newer build already claimed it
         ix = nav.Index(t)
         for a in nav.addrs_in(ix, text, bare=ctx if t.game == "ntw" else False):
             if a not in claimed:
@@ -60,6 +78,7 @@ def context(text, targets, seen=None):
         seen.update({f"{f:x}", f"{a:x}"})
     if not todo or CMD.search(text):           # card / show / known print the block themselves
         return ""
+    from . import nav
     blocks = [b for b in (nav.known_block(ix, f, limit=12) for ix, f in todo) if " 0 line(s)" not in b]
     if not blocks:
         return ""
@@ -72,6 +91,7 @@ def main():
         if not _maybe(raw):
             sys.exit(0)
         data = json.loads(raw)
+        from . import target as T
         targets = _targets_for(data.get("cwd"), sorted(T.all_targets(), key=lambda t: t.name, reverse=True))
         text = json.dumps(data.get("tool_input") or {}).replace("\\\\", "\\")
         sid = data.get("session_id") or ""

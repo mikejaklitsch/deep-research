@@ -32,22 +32,33 @@ class Section:
         return bool(self.flags & SCN_EXECUTE)
 
 
+def _header(f, path):
+    """(PE header offset, optional header offset, bits, ImageBase) from the first bytes of a PE file."""
+    pe = struct.unpack_from("<I", f, 0x3C)[0]
+    if f[pe:pe + 4] != b"PE\0\0":
+        raise ValueError(f"{path}: not a PE file")
+    opt = pe + 24
+    bits = 64 if struct.unpack_from("<H", f, opt)[0] == 0x20B else 32
+    base = struct.unpack_from("<Q", f, opt + 24)[0] if bits == 64 else struct.unpack_from("<I", f, opt + 28)[0]
+    return pe, opt, bits, base
+
+
+def image_base(path):
+    """ImageBase from the header alone (reads 4 KB, not the whole file)."""
+    with open(path, "rb") as fh:
+        return _header(fh.read(0x1000), path)[3]
+
+
 class PE:
     def __init__(self, path, functions_file=None):
         self.path = str(path)
         with open(self.path, "rb") as fh:
             self.data = fh.read()
         f = self.data
-        pe = struct.unpack_from("<I", f, 0x3C)[0]
-        if f[pe:pe + 4] != b"PE\0\0":
-            raise ValueError(f"{self.path}: not a PE file")
+        pe, opt, self.bits, self.base = _header(f, self.path)
         nsec, = struct.unpack_from("<H", f, pe + 6)
         optsz, = struct.unpack_from("<H", f, pe + 20)
-        opt = pe + 24
-        magic, = struct.unpack_from("<H", f, opt)
-        self.bits = 64 if magic == 0x20B else 32
         self.ptr_size = self.bits // 8
-        self.base = struct.unpack_from("<Q", f, opt + 24)[0] if self.bits == 64 else struct.unpack_from("<I", f, opt + 28)[0]
         self.size_of_image, = struct.unpack_from("<I", f, opt + 56)
         dirs = opt + (112 if self.bits == 64 else 96)
         self._dirs = [struct.unpack_from("<II", f, dirs + 8 * i) for i in range(16)]
