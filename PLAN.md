@@ -7,8 +7,10 @@ repointed here and old files are moved into one `mktemp -d /tmp/...` folder per 
 Status: FINAL (revision 3). Approved by the adversarial reviewer on 2026-11-20 after 2 rounds (7 blockers and 6
 speedups adopted). Approved by the user 2026-11-20.
 
-Progress: T0a done, T1 done (5/5 tests; func_of fixes eupe's padding and leaf-function attribution), T3 goldens
-captured. Running: T3 (Haiku calibration), T4 (Opus).
+Progress: T0a, T1, T3, T4 done (14/14 tests). Haiku passed T3 first try in 2 min (84k tokens); the Haiku column
+stands. T4 (Opus, 15 min, 124k tokens): decompiles byte-identical to the old wrappers on both targets; NTW session
+6 to 7 s, EU5 session about 40 s. Found: the old wrappers' MAXMEM never applied (Ghidra 12 reads
+GHIDRA_HEADLESS_MAXMEM), so old sessions ran with a 2G heap. T2 goldens partly captured (3 empty outputs to redo).
 
 ## Rules for every task
 
