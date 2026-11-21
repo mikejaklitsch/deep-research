@@ -14,6 +14,8 @@ import re
 from .. import annotate as A
 from .. import ghidra as G
 from .. import pe as PE
+from .. import disasm as D
+from .. import rtti as RT
 from .. import scan as SC
 
 REGISTRAR = 0x144CCA9C0      # the registrar whose id globals are not tagged
@@ -123,6 +125,108 @@ def register(ann, t):
         table.setdefault(int(k, 16), "modifier " + v)
     ann.global_hooks.append(define_hook(table))
     ann.magic.update(MAGIC)
+
+
+# ---- hidden defines and define value globals (T5b; pp re/hidden_defines.py, re/define_value.py) ----------------------
+REG_CLASS = re.compile(r"CDefineRegistryHelper_([A-Za-z0-9_]+)@NDefines")
+DEF_TOKEN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\{)?|(\{)|(\})")
+
+
+def vanilla_defines(game):
+    """{'NS.NAME': file} for every define in a defines/ .txt under the vanilla game folder (first file wins)."""
+    out = {}
+    for p in game.rglob("*.txt"):
+        if "defines" not in p.parts:
+            continue
+        txt = re.sub(r"#[^\n]*", "", p.read_text(encoding="utf-8-sig", errors="replace"))
+        depth, cur = 0, None
+        for name, brace, ob, cb in DEF_TOKEN.findall(txt):
+            if name:
+                if brace:
+                    if depth == 0:
+                        cur = name
+                    elif depth == 1 and cur:
+                        out.setdefault(f"{cur}.{name}", str(p))
+                    depth += 1
+                elif depth == 1 and cur:
+                    out.setdefault(f"{cur}.{name}", str(p))
+            elif ob:
+                depth += 1
+            elif cb:
+                depth -= 1
+                if depth == 0:
+                    cur = None
+    return out
+
+
+def _split_define(s, known):
+    """(namespace, name) of a registered class suffix: a vanilla namespace prefix, else the N<Words> shape."""
+    for ns in known:
+        if s.startswith(ns) and len(s) > len(ns) and (s[len(ns)].isupper() or s[len(ns)].isdigit()):
+            return ns, s[len(ns):]
+    m = re.match(r"(N(?:[A-Z][a-z0-9]+)+)([A-Z0-9_].*)", s)
+    return (m.group(1), m.group(2)) if m else ("?", s)
+
+
+def hidden_defines(pe, game):
+    """Sorted 'NS.NAME' of the defines the engine registers (RTTI class CDefineRegistryHelper_<NS><NAME>) that no
+    vanilla defines file under `game` declares."""
+    vanilla = vanilla_defines(game)
+    known = sorted({k.split(".")[0] for k in vanilla}, key=len, reverse=True)
+    reg = {m.group(1) for k in RT.classes(pe) if (m := REG_CLASS.fullmatch(k))}
+    registered = {".".join(_split_define(s, known)) for s in reg}
+    return sorted(registered - set(vanilla))
+
+
+def define_value_map(pe, game):
+    """{value VA hex: ['NS.NAME', ...]} for the pre-1.4.1 registry (define_value_map.py): in each CDefineRegistryHelper_
+    <NS><NAME> class, the .data globals that its first 8 vtable methods touch (up to ret or int3) hold the define's
+    value. Names are the RTTI class names, split with the namespaces of the vanilla defines files under `game`."""
+    known = sorted({k.split(".")[0] for k in vanilla_defines(game)}, key=len, reverse=True)
+    out = {}
+    for vt, key, slots in RT.index(pe):
+        m = REG_CLASS.fullmatch(key)
+        if not m:
+            continue
+        name = ".".join(_split_define(m.group(1), known))
+        for fn in slots[:8]:
+            for ln in D.decode(pe, fn, 160):
+                if "rip" in ln.op_str and ln.target is not None:
+                    s = pe.section_of(ln.target)
+                    if s and s.name == ".data":
+                        out.setdefault(f"0x{ln.target:x}", set()).add(name)
+                if ln.mnemonic in ("ret", "int3"):
+                    break
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def define_value(pe, ns, name):
+    """Where a define's VALUE lives (define_value.py): for the first 8 slots of each vtable of the class
+    CDefineRegistryHelper_<NS><NAME>, every RIP-relative operand up to ret or int3, then the functions that reference
+    those addresses. Returns {"vtables": {vt: [[slot, fn, [operand VA, ...]], ...]},
+    "globals": {operand VA: {"refs": n, "funcs": [function VA, ...]}}}, all as hex strings."""
+    vtables, ops = {}, set()
+    for vt, slots in RT.vtable(pe, f"CDefineRegistryHelper_{ns}{name}@NDefines"):
+        rows = []
+        for k, fn in enumerate(slots[:8]):
+            gl = []
+            for ln in D.decode(pe, fn, 160):
+                if "rip" in ln.op_str and ln.target is not None:
+                    gl.append(ln.target)
+                if ln.mnemonic in ("ret", "int3"):
+                    break
+            rows.append([k, f"0x{fn:x}", [f"0x{g:x}" for g in gl]])
+            ops.update(gl)
+        vtables[f"0x{vt:x}"] = rows
+    refs = {f"0x{g:x}": {"refs": 0, "funcs": set()} for g in ops}
+    for r in SC.refs(pe, sorted(ops)):
+        g = refs[f"0x{r.target:x}"]
+        g["refs"] += 1
+        if r.func:
+            g["funcs"].add(f"0x{r.func:x}")
+    for g in refs.values():
+        g["funcs"] = sorted(g["funcs"])
+    return {"vtables": vtables, "globals": dict(sorted(refs.items()))}
 
 
 # ---- lambda card (T7d; old tools/eu5re/card.py) ---------------------------------------------------------------------

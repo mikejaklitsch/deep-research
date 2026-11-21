@@ -24,3 +24,30 @@ def test_defines_140_pre_141_pattern_absent():
 
 def test_modifier_globals_149():
     assert E.modifier_globals(PE.for_target(T.load("eu5-1.4.9"))) == _golden("modifier_globals_149.json")
+
+
+def test_hidden_defines_149():
+    t = T.load("eu5-1.4.9")
+    assert E.hidden_defines(PE.for_target(t), t.data_path("vanilla_game")) == _golden("hidden_defines_149.json")["hidden"]
+
+
+def test_define_value_map_140_pre_141_pattern():
+    # Golden: the old define_values_140.json (RVA keys). One value global the old script found is not reached by the
+    # first 8 slots of its class here; every other golden name is present.
+    t = T.load("eu5-1.4.0")
+    pe = PE.for_target(t)
+    got = E.define_value_map(pe, T.load("eu5-1.4.9").data_path("vanilla_game"))
+    gold = {hex(int(k, 16) + pe.base): v for k, v in _golden("define_values_140.json").items()}
+    assert [k for k in gold if k not in got] == ["0x1493cd4a5"]
+    assert all(set(v) <= set(got[k]) for k, v in gold.items() if k in got)
+
+
+def test_define_value_149_ai_local_population_capacity():
+    # The old script counted refs from its own xref index (fixed 5-byte instruction ends) and attributed some refs
+    # through pdata alone: three globals differ by one ref, and one function start (0x1437fc070) is found only here.
+    got = E.define_value(PE.for_target(T.load("eu5-1.4.9")), "NAI", "AI_LOCAL_POPULATION_CAPACITY_UTILITY")["globals"]
+    want = _golden("define_value_149_NAI_AI_LOCAL_POPULATION_CAPACITY_UTILITY.json")["globals"]
+    assert set(got) == set(want)
+    for k, w in want.items():
+        assert abs(got[k]["refs"] - w["refs"]) <= 1, k
+        assert set(w["funcs"]) <= set(got[k]["funcs"]), k
