@@ -253,7 +253,133 @@ def offset_scan(pe, off, writes_only=True):
     return _found(pe, _byte_hits(pe, pat), keep)
 
 
-# ---- CLI -----------------------------------------------------------------------------------------------------------
+# ---- old-script ports (tools/ntw/entfield.py, tools/ntw/lua_tables.py) ---------------------------------------------
+def _text_insns(pe):
+    """Every instruction of the first .text section in one linear decode, as the old entfield.py decoded it (capstone
+    skipdata): an undecodable byte becomes a 1-byte 'db' and decoding resumes at the next byte.
+    -> [(address, mnemonic, op_str)]"""
+    t = next(s for s in pe.sections if s.name.startswith(".text"))
+    p, end = pe.base + t.rva, pe.base + t.rva + t.raw_size
+    out = []
+    while p < end:
+        ins = D.decode(pe, p, end - p)
+        out += [(l.address, l.mnemonic, l.op_str) for l in ins]
+        q = ins[-1].address + ins[-1].size if ins else p
+        if q >= end:
+            break
+        out.append((q, "db", f"0x{pe.read(q, 1)[0]:x}"))
+        p = q + 1
+    return out
+
+
+def _calls_with(ins, k, reg):
+    """Call targets that get reg as this (ecx) or as a pushed argument within 16 instructions after ins[k]."""
+    out, holders, pushed = [], {reg}, False
+    for _, mn, op in ins[k + 1:k + 17]:
+        ops = [o.strip() for o in op.split(",")]
+        if mn == "mov" and len(ops) == 2 and ops[1] in holders:
+            holders.add(ops[0])
+        if mn == "push" and ops[0] in holders:
+            pushed = True
+        if mn == "call":
+            if ("ecx" in holders or pushed) and ops[0].startswith("0x"):
+                out.append(int(ops[0], 16))
+            break
+        if mn in ("ret", "jmp"):
+            break
+    return out
+
+
+def entfield(pe, ptr_off, field_offs, calls=False):
+    """Port of tools/ntw/entfield.py (32-bit only). After each 'mov REG, dword ptr [X + ptr_off]' (a load of a pointer,
+    such as the soldier's battle entity at +0x1e8), print the reads '[REG + field]' within the next 16 instructions
+    while REG is not overwritten. calls: also the functions the pointer is passed to (as this or pushed), with their
+    reads of the fields in the first 40 instructions. -> [output line]"""
+    if pe.bits != 32:
+        raise ValueError("entfield is the 32-bit scanner (dword register operands)")
+    ins = _text_insns(pe)
+    fields = [f"0x{f:x}" for f in field_offs]
+    pat = re.compile(r"^(e[a-ds][xip]|e[sd]i), dword ptr \[.*\+ " + re.escape(f"0x{ptr_off:x}") + r"\]$")
+    out = []
+    for k, (addr, mn, op) in enumerate(ins):
+        m = pat.match(op) if mn == "mov" else None
+        if not m:
+            continue
+        reg = m.group(1)
+        for ja, jm, jo in ins[k + 1:k + 17]:
+            for f in fields:
+                if f"[{reg} + {f}]" in jo:
+                    out.append(f"{addr:08x} {op:40s} -> {ja:08x} {jm} {jo}")
+            ops = jo.split(",")
+            if ops[0].strip() == reg and jm not in ("cmp", "test", "push"):
+                break
+            if jm in ("ret", "jmp", "call"):
+                break
+    if calls:
+        addr_k = {a: n for n, (a, _, _) in enumerate(ins)}
+        seen = set()
+        for k, (addr, mn, op) in enumerate(ins):
+            m = pat.match(op) if mn == "mov" else None
+            if not m:
+                continue
+            for tgt in _calls_with(ins, k, m.group(1)):
+                if tgt in seen or tgt not in addr_k:
+                    continue
+                seen.add(tgt)
+                for ja, jm, jo in ins[addr_k[tgt]:addr_k[tgt] + 40]:
+                    if any(f"+ {f}]" in jo for f in fields):
+                        out.append(f"call {tgt:08x} (from {addr:08x}) -> {ja:08x} {jm} {jo}")
+                    if jm == "ret":
+                        break
+    return out
+
+
+_IDENT = frozenset(b"_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def lua_tables(pe):
+    """Port of tools/ntw/lua_tables.py: luaL_Reg-style runs of {char* name, fn} pairs in every section but .text. A run
+    is at least 3 pairs whose names are C identifiers (2 to 63 chars) and whose functions lie in .text. 32 and 64 bit.
+    -> [output line]"""
+    t = next(s for s in pe.sections if s.name.startswith(".text"))
+    tlo, thi = pe.base + t.rva, pe.base + t.rva + t.vsize
+    ps = pe.ptr_size
+    fmt = "<II" if ps == 4 else "<QQ"
+    entry = 2 * ps
+
+    def cname(va):
+        if pe.section_of(va) is None:
+            return None
+        b = pe.read(va, 64).split(b"\0")[0]
+        if 2 <= len(b) < 64 and all(c in _IDENT for c in b):
+            return b.decode()
+        return None
+
+    out = []
+    for s in pe.sections:
+        if s.name.startswith(".text"):
+            continue
+        lo, hi = s.rva, s.rva + s.vsize
+        o = lo
+        while o < hi - entry:
+            run, k = [], o
+            while k < hi - entry:
+                n, f = struct.unpack(fmt, pe.read(pe.base + k, entry))
+                name = cname(n) if tlo <= f < thi else None
+                if not name:
+                    break
+                run.append((name, f))
+                k += entry
+            if len(run) >= 3:
+                out.append(f"== table @ {hex(pe.base + o)} ({len(run)})")
+                out += [f"   {name} {hex(f)}" for name, f in run]
+                o = k
+            else:
+                o += ps
+    return out
+
+
+# ---- CLI-----------------------------------------------------------------------------------------------------------
 def add_cli(sub):
     """rk scan refs X... | callers ADDR... [-c N] [--no-jmp] | ptrs ADDR... | ops VALUE | grep RX OPCODE... |
     offset OFF [--any] | anyrefs ADDR..."""
@@ -349,3 +475,18 @@ def add_cli(sub):
     c = p.add_parser("anyrefs", help="calls, jumps, code references and stored pointers (any_refs)")
     c.add_argument("addrs", nargs="+")
     c.set_defaults(func=anyrefs_cmd)
+
+    def entfield_cmd(a):
+        for line_ in entfield(pe_of(a), hexaddr(a.ptr), [hexaddr(x) for x in a.fields], calls=a.calls):
+            print(line_)
+    c = p.add_parser("entfield", help="reads of [REG + FIELD] after each load of [X + PTR] (entfield)")
+    c.add_argument("ptr")
+    c.add_argument("fields", nargs="+")
+    c.add_argument("--calls", action="store_true", help="also the functions the pointer is passed to")
+    c.set_defaults(func=entfield_cmd)
+
+    def luareg_cmd(a):
+        for line_ in lua_tables(pe_of(a)):
+            print(line_)
+    c = p.add_parser("luareg", help="luaL_Reg-style name and function tables in data sections (lua_tables)")
+    c.set_defaults(func=luareg_cmd)
