@@ -4,8 +4,10 @@ Goal: Deep Research is the only home for reverse-engineering tooling. Fast, accu
 (x86 and x64), one Python package `rekit`, one CLI `rk`, one MCP server. No copies or shims elsewhere: consumers are
 repointed here and old files are moved into one `mktemp -d /tmp/...` folder per task.
 
-Status: FINAL (revision 3). Approved by the adversarial reviewer on 2026-11-20 after 2 rounds (7 blockers and 6
-speedups adopted). Approved by the user 2026-11-20.
+Status: FINAL (revision 4). Revision 3 approved by the adversarial reviewer (2 rounds, 7 blockers and 6 speedups
+adopted) and by the user on 2026-11-20. Revision 4 (user-approved 2026-11-20): large tasks split into pieces; the
+NTW build tasks start now instead of waiting; ntw-ai-bridge work limited to its research scripts; NTW data is never
+moved; the retire rule also searches ntw-train.
 
 Progress: T0a, T1, T3, T4 done (14/14 tests). Haiku passed T3 first try in 2 min (84k tokens); the Haiku column
 stands. T4 (Opus, 15 min, 124k tokens): decompiles byte-identical to the old wrappers on both targets; NTW session
@@ -33,9 +35,13 @@ Large generated data stays on the Linux disk for speed and is named in the targe
 decompile output, exe copies, the Python venv (`~/.local/share/rekit/venv`). Captures move from `%TEMP%` to
 `work/<target>/captures/` (gitignored, reachable from Windows Python as a `C:\` path).
 
-ntw-ai-bridge has another session's work in progress. Until it is idle: no edits there, and NTW data (labels, fields,
-kernel status, lab notes, todo) is read where it lives through paths in the target file. Moving that data, T8b and T10b
-form the deferred "NTW phase" (end of this file). Nothing else waits on it.
+ntw-ai-bridge is a live project, not only research: `dll/` (ai_bridge.dll, the in-game command channel), `lua/`,
+`sim/`, `fastsim/`, `map/`, `data/` and `runs/` serve ntw-train (`/mnt/d/ntw-train`), and parts of `tools/` (for
+example `fast_view.py`, `building_doors.py`, `chg*`, `cav*`) are battle and simulation tools that `sim/` and ntw-train
+call. In scope there: only the reverse-engineering scripts in `tools/`, `re/*.py`, the kernel-loop scripts and the
+research briefs. Never touched: `dll/`, `lua/`, `sim/`, `fastsim/`, `map/`, `data/`, `runs/`, kernel outputs.
+NTW data (labels, fields, kernel status, lab notes, todo) is never moved: Deep Research reads it in place through
+paths in the target file. That keeps one copy and keeps every path the bridge and ntw-train read unchanged.
 
 ## Layout (fixed by T0a)
 
@@ -43,7 +49,7 @@ form the deferred "NTW phase" (end of this file). Nothing else waits on it.
 rekit/            package: pe, scan, disasm, ghidra, symbols, annotate, rtti, match, nav, typed, emu/, judge/,
                   frida/, waves, fixedpoint, cli (rk), plugins/ (eu5, ntw)
 targets/<name>.toml          eu5-1.4.0, eu5-1.4.6, eu5-1.4.9, ntw-1.3.0; every data path comes from here
-targets/<name>/              labels.tsv, symbols.tsv, defines.json, fields/, probes/, briefs/ (NTW ones after NTW phase)
+targets/<name>/              labels.tsv, symbols.tsv, defines.json, fields/, probes/, briefs/ (NTW data is read in place, see Boundary)
 ghidra_scripts/   the .java scripts
 agents/, briefs/  shared agent definitions and briefs
 mcp/server.py
@@ -55,13 +61,14 @@ work/             gitignored: captures, scratch
 
 Each module task ends by repointing the consumers outside ntw-ai-bridge that it fully replaces, then moving the old
 files to /tmp. Golden outputs for a script are captured (T0b) before its task starts, so retiring it loses nothing.
-Consumers inside ntw-ai-bridge are repointed in the NTW phase. `rk` is on PATH from T0a.
+Consumers inside ntw-ai-bridge are repointed at the NTW cutover. `rk` is on PATH from T0a.
 
-Retire rule (every task's acceptance): a task may retire an old file only if a search of ntw-ai-bridge finds no
-reference to it. Referenced files (for example `~/tools/ndec`, `nblocks`, `gscripts`, `ntw-nav`, `ntw-nav-blind`, used by
-kfeed, scout_wave, scout_save, typed_build, retwidth, covtargets, rec_spec, the known hook and its test) stay until the
-NTW phase. Each task's acceptance runs both searches: old paths outside ntw-ai-bridge, and the ntw-ai-bridge check
-for anything it retires.
+Retire rule (every task's acceptance): a task may retire an old file only if a search of ntw-ai-bridge AND of
+`/mnt/d/ntw-train` finds no reference to it. Referenced files (for example `~/tools/ndec`, `nblocks`, `gscripts`,
+`ntw-nav`, `ntw-nav-blind`, used by kfeed, scout_wave, scout_save, typed_build, retwidth, covtargets, rec_spec, the
+known hook and its test) stay until the NTW cutover repoints their users. A file in doubt stays and is listed for the
+user; it is never retired on a guess. Each task's acceptance runs the old-path search outside ntw-ai-bridge plus both
+reference searches for anything it retires.
 
 ## Tasks
 
@@ -130,31 +137,36 @@ Size: S under 300 lines, M 300 to 800, L over 800. "Replaces" = golden reference
 ### T6a  RTTI (Haiku, S). Needs T1, T2a
 - `rekit/rtti.py`: MSVC RTTI, x86 and x64: class to vtables and slots, function to owning classes.
 - Replaces: `bench/rtti.py`, `bench/vtname.py`, `bench/fnof.py`, pp `fn_owner.py`, the class listing in `vtables.py`
-  (NTW file itself retired in the NTW phase).
+  (NTW file itself retired at the NTW cutover).
 
 ### T6b  Cross-build matcher (Opus, S to M, timeboxed to cmp145 parity). Needs T1, T2a
 - `rekit/match.py`: what `cmp145.py` did (size range plus mnemonic sequence, then operands ignoring RIP, call and jump
   targets), plus string anchors.
 - Acceptance: 1.4.0 scorer 0x145671100 maps to 1.4.9 0x147ec6750.
 
-### T7  Navigator and known guard (Opus, M). Needs T4, T5a
-- `rekit/nav.py`: `ntw_nav` made target-generic (known, card, show with parts, tree, callers, refs, search, unread,
-  label, wave-known, decomp). Index from the Ghidra export (x86) or `.pdata` plus decompile call lists (x64). The known
-  hook made generic. EU5 lambda card as a plugin view. NTW data read in place via the target file.
+### T7  Navigator and known guard (split). Needs T4, T5a
+- T7a index and lookups (Opus, M): `rekit/nav.py` with `ntw_nav` made target-generic: known, card, show with parts,
+  search, unread, label, wave-known, decomp. Index from the Ghidra export (x86) or `.pdata` plus decompile call lists
+  (x64). NTW data read in place via the target file. Fixes the index format the other pieces use.
+- T7b graph queries (Haiku, S, after T7a): tree, callers, refs over the T7a index.
+- T7c known guard (Haiku, S, after T7a): the known hook made generic; `test_ntw_known.py` ported as its judge.
+- T7d EU5 lambda card (Haiku, S, after T7a): plugin view.
 - Replaces: `card.py`. The `~/tools/ntw-nav` and `ntw-nav-blind` wrappers, `ntw_nav.py`, `ntw_known_hook.py` and
-  `test_ntw_known.py` are retired in the NTW phase (retire rule); the ntw-nav MCP server in T14.
+  `test_ntw_known.py` retire at the NTW cutover (retire rule); the ntw-nav MCP server in T14.
 - Acceptance: NTW card, show, tree, known equal to golden on frozen fixtures for 5 addresses; ported known tests pass;
   EU5 card works for the scorer.
 
 ### T8a  Field and signature merge (Haiku, S). Needs T4
-- `rekit/typed.py` merge parts reading NTW field data in place. Replaces (logic only; files retired in NTW phase):
+- `rekit/typed.py` merge parts reading NTW field data in place. Replaces (logic only; files retired at the NTW cutover):
   `fields_merge.py`, `sigs_merge.py`. Acceptance: merged TSV equal to golden on fixtures.
 
-### T9  Emulation (Opus, M). Needs T1
-- `rekit/emu/`: one emulator, backends Image / Live / Frozen, x86 and x64 calls, the AVX shim, process name from the
-  target; a WSL launcher hides `cmd.exe` and `wslpath`.
-- Replaces: `emu.py`, `live_emu.py`, `win/tests/`. Acceptance: ported tests pass; a pure function matches `emu.py` on
-  1,000 inputs.
+### T9  Emulation (split). Needs T1
+- T9a (Opus, M): `rekit/emu/` with one emulator, Image and Frozen backends, x86 and x64 calls, the AVX shim. Tests
+  run on saved snapshots only; nothing attaches to a running game. Acceptance: ported tests pass on frozen data; a
+  pure function matches `emu.py` on 1,000 inputs.
+- T9b (Opus, S, needs the user's OK and a time the game can spare): Live backend (process name from the target, a WSL
+  launcher hides `cmd.exe` and `wslpath`). Acceptance: the old `win/tests/` live checks pass.
+- Replaces: `emu.py`, `live_emu.py`, `win/tests/`.
 
 ### T10a  Snapshot judge, case files, fixed point (Opus, M). Needs T9
 - `rekit/judge/`: case splitter (capture rows to `cases/<addr>.jsonl` and `index.json`), replay judge with plugin
@@ -162,43 +174,57 @@ Size: S under 300 lines, M 300 to 800, L over 800. "Replaces" = golden reference
 - Replaces: `replay.py`, `snap_handler.py`, `kernels/lib.py`, SUL `lambdas/lib.py` copy; repoints SUL `verify_emu.py`.
 - Acceptance: 133 / 133 SUL kernels pass on the saved snapshot cases.
 
-### T11  Frida (Opus, M). Needs T1, T6a
-- `rekit/frida/`: one Windows-side runner (attach by target process name, optional base script, load, unload,
-  handler, RPC dump, status) and a WSL control API. Templates, CModule template, bench tools on T1 and T6a. Probes
-  deduplicated: active in `targets/eu5-1.4.9/probes/`, history in `probes/archive/`.
+### T11  Frida (split). Needs T1, T6a
+- T11a (Opus, M): `rekit/frida/`, one Windows-side runner (attach by target process name, optional base script, load,
+  unload, handler, RPC dump, status) and a WSL control API; templates and the CModule template.
+- T11b (Haiku, S): probes deduplicated by md5: active in `targets/eu5-1.4.9/probes/`, history in `probes/archive/`.
+- T11c (Haiku, S, after T11a): bench tools on T1 and T6a.
 - Replaces: `run_hook.py` (SUL `hook/` and snapshot), `aiprobe/run*.py`, `run_dump_on_command.py`,
   `live_disasm_run.py`, SUL `tools/frida_bench/`. Acceptance: offline attach, load, unload, stop on a test process.
   Live game only with the user's OK.
 
 ### T12  Agent waves (Haiku, S). Needs T7
 - `rekit/waves.py` (agent, brief, jobs, timeout, known guard for every target, one summary), `agents/` (haiku-scout,
-  haiku-translator, haiku-coder), EU5 `briefs/lambda.md`. Replaces: `wave.sh` (`scout_wave.sh` and NTW briefs move in
-  the NTW phase). Acceptance: 3-task dry wave with a stub agent; known guard blocks as before.
+  haiku-translator, haiku-coder), EU5 `briefs/lambda.md`. Replaces: `wave.sh` (`scout_wave.sh` and NTW briefs move at
+  the NTW cutover). Acceptance: 3-task dry wave with a stub agent; known guard blocks as before.
 
-### T13  MCP server (Haiku, M, grows as modules land). Needs T2a to T7
-- `mcp/server.py` (FastMCP, imports rekit in process). Registered globally; replaces the ntw-nav MCP server.
-- Acceptance: every tool smoke-called through an MCP client.
+### T13  MCP server (Haiku, one S task per module as it lands). Needs T2a to T7
+- T13.0: `mcp/server.py` skeleton (FastMCP, imports rekit in process) with the pe, disasm and ghidra tools. Then one
+  small task per landed module adds its tools. Registered globally in T14; replaces the ntw-nav MCP server.
+- Acceptance per task: every tool it adds is smoke-called through an MCP client.
 
-### T14  Final config cutover (lead, S). Needs T1 to T13 (not the NTW phase)
+### T14  Final config cutover (lead, S). Needs T1 to T13 (not the NTW cutover)
 - `~/.claude/settings.json` hook, `~/.claude.json` MCP entries (register rekit and retire the ntw-nav MCP server and
   `~/.local/share/ntw-nav-mcp/` in the same step), `~/.claude/CLAUDE.md`, remaining memories and notes outside
-  ntw-ai-bridge. Acceptance: old-path search finds only ntw-ai-bridge files (listed for the NTW phase).
+  ntw-ai-bridge. Acceptance: old-path search finds only ntw-ai-bridge files (listed for the NTW cutover).
 
 ### T15  Docs (Haiku, S). With T14
 - README, best-practices, workflows name `rk` commands and MCP tools; `projects/*.md` become `targets/*/README.md`;
   `tools/` snapshot moved to /tmp. Acceptance: every `rk` command in the docs parses (`--help`), and the EU5 and NTW
   smoke flows (find string, decompile, card) run.
 
-## NTW phase (deferred until ntw-ai-bridge is idle; own small cutover)
+## NTW tasks (build now; cutover later)
 
-- Move NTW data into `targets/ntw-1.3.0/` (labels, fields, kernels status, briefs); repoint and retire the
-  ntw-ai-bridge RE scripts and briefs (27 tools files, 10 briefs, `re/*.py`).
-- T8b typed view rest (Opus): `type_infer`, `type_prop`, `vtables` signatures, `fields_unknown`, `fields_fnwave`,
-  `typed_build.sh`, `typed_loop.sh`, `field_match`. Acceptance: typed rebuild matches `out_typed/` on 50 functions.
-- T10b recording judge and kernel loop (Opus, L): `rec_spec`, `rec_read`, `replay`, `spec_repair`, `mutate`, `seen`,
-  `sentinel`, `retwidth`, `kloop`, `kfeed`, `haiku_stats`, `cov*`; labs stay as a data table. Acceptance: verdicts for
-  every accepted kernel in `kernels/status.tsv` unchanged.
-- `scout_wave.sh`, `scout_save.py`, `scout_labels.py`, `ntw_nav.py`, `ntw_known_hook.py`, NTW briefs.
+Building reads ntw-ai-bridge only (old scripts as reference, goldens, data in place), so these join the waves now.
+- T8b typed view (split): one Haiku task per tool (`type_infer`, `type_prop`, `vtables` signatures, `fields_unknown`,
+  `fields_fnwave`, `field_match`), then one Opus task for `typed_build.sh` and `typed_loop.sh`. Acceptance: typed
+  rebuild matches `out_typed/` on 50 functions.
+- T10b recording judge and kernel loop (split; needs T10a):
+  - T10b-1 recording reader (Opus): `rec_spec`, `rec_read`. Every recording in `runs/rec` parses to the same rows.
+  - T10b-2 recording replay on the T10a judge (Opus): `replay`. Same verdicts for every accepted kernel.
+  - T10b-3 small tools (Haiku, one per tool): `spec_repair`, `mutate`, `seen`, `sentinel`, `retwidth`. One golden each.
+  - T10b-4 kernel loop (Opus, after 1 to 3): `kloop`, `kfeed`. Kept whole: all of it reads and writes one status
+    file. A dry loop over 5 kernels gives the same status rows. Labs stay as a data table.
+  - T10b-5 stats and coverage (Haiku): `haiku_stats`, `cov*`. Same report.
+  - Overall acceptance: verdicts for every accepted kernel in `kernels/status.tsv` unchanged.
+- NTW scripts: `scout_wave.sh`, `scout_save.py`, `scout_labels.py`, `ntw_nav.py`, `ntw_known_hook.py`, NTW briefs.
+
+NTW cutover (lead, when we choose): edits only the in-scope research files listed in Boundary.
+1. Check that no ntw-ai-bridge file changed in the last hour; if one did, stop and ask.
+2. Archive the whole ntw-ai-bridge tree into `work/` (gitignored) as the undo path: git cannot restore its 152
+   modified and 1,037 untracked files.
+3. Repoint each in-scope research file's users to `rk`, then retire the file under the retire rule (ntw-ai-bridge and
+   ntw-train searches). Anything referenced from `sim/`, `fastsim/`, `dll/`, `lua/` or ntw-train stays.
 
 ## Order and waves
 
@@ -207,19 +233,23 @@ T0a -> T1 ------> T3 (Haiku calibration) -> T2a -> {T2b, T6a, T6b} -> T11
    \-> T4 (runner starts right after T0a)  -> T8a
        T9 (after T1) -> T10a
        T5a (after T3) -> T5b ; T4 + T5a -> T7 -> T12
-T13 grows from T2a on.  T14, T15 last.  NTW phase whenever ntw-ai-bridge is idle.
+T13 grows from T2a on.  T14, T15 last.  NTW build tasks join the waves; NTW cutover when we choose.
 T0b captures goldens in the background before each wave.
 ```
 
-Waves: {T0a} {T1, T4} {T3, T9} {T2a, T5a, T10a} {T2b, T5b, T6a, T6b, T7, T8a} {T11, T12, T13} {T14, T15}.
-At most 3 Opus agents at once.
+Done: T0a, T1, T3, T4. Remaining waves:
+{T2a, T5a, T9a, T8b Haiku tools} {T10a, T2b, T5b, T6a, T6b, T7a, T8a, T11b, T10b-1}
+{T7b, T7c, T7d, T11a, T10b-2, T10b-3, T10b-5, T8b scripts, T13 per module} {T11c, T12, T10b-4}
+{T14, T15, NTW cutover}. T9b and live T11 checks whenever the user's game can spare it.
+At most 3 Opus agents at once; Haiku pieces fill the gaps.
 
 ## Who runs what
 
-Haiku (`haiku-coder`, writes only the files its brief names): T2b, T3, T5b, T6a, T8a, T12, T13, T15.
-Opus (`opus55`): T2a, T4, T5a, T6b, T7, T9, T10a, T11, NTW phase T8b and T10b. Lead: T0a, T0b, T1, T14, reviews.
-No Sonnet. Calibration: T3 runs first on Haiku. Clean golden pass and review: the Haiku list stands. Heavy rework:
-those tasks move to Opus.
+Haiku (`haiku-coder`, writes only the files its brief names): T2b, T3, T5b, T6a, T7b, T7c, T7d, T8a, T8b tools,
+T10b-3, T10b-5, T11b, T11c, T12, T13 per module, T15.
+Opus (`opus55`): T2a, T4, T5a, T6b, T7a, T9a, T9b, T10a, T11a, T8b scripts, T10b-1, -2, -4. Lead: T0a, T0b, T1, T14, reviews.
+No Sonnet. Calibration done: Haiku passed T3 first try, so the Haiku list stands. A Haiku piece that needs heavy
+rework moves to Opus.
 
 ## Consumers (found 2026-11-20)
 
@@ -230,7 +260,7 @@ those tasks move to Opus.
 - T14: `~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.claude.json`, `~/.local/share/ntw-nav-mcp/`, memories in
   MnT-EU5, SUL, NTW Research and Napoleon-Total-War projects, NTW Research notes (`CLAUDE.md`, `README.md`,
   `simulator-stages.md`, `todo.md`).
-- NTW phase: ntw-ai-bridge `tools/` (27 files), `re/briefs/` (10), `re/*.py`, `re/fields/README.md`,
+- NTW cutover (in-scope research files only, after the retire rule): ntw-ai-bridge `tools/` (27 files), `re/briefs/` (10), `re/*.py`, `re/fields/README.md`,
   `kernels/README.md`, `fastsim/BRIEF_FIRE2.md`, `re/reach/64f790.md`.
 
 ## Out of scope
