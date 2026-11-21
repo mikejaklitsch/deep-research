@@ -493,5 +493,33 @@ def fstrings(target: str, addrs: list[str]) -> str:
     return "\n".join(bench_mod.fstrings(_pe(target), [_va(a) for a in addrs]))
 
 
+# ---- T14: eu5 defines, modifier globals, define value and hidden defines (rk eu5 ...) --------------------------------
+
+
+@tool
+def eu5_defines(target: str, grep: str = "") -> str:
+    """EU5 define values as 'VA<TAB>NAMESPACE.NAME', only names containing grep (capped at 200 lines)."""
+    return _limited(eu5_plugin.defines_text(_pe(target), grep), 200, "no defines")
+
+
+@tool
+def eu5_modifier(target: str, key: str) -> str:
+    """EU5 modifier id global as '0xVA<TAB>name' for an address (0x...) or for the names containing key."""
+    return _limited(eu5_plugin.modifier_text(_pe(target), key), 200, "no match")
+
+
+@tool
+def eu5_define_value(target: str, ns: str, name: str) -> str:
+    """Where a define's value lives: its globals with ref counts and functions, then the vtable slots (capped at 200 lines)."""
+    return _limited(eu5_plugin.define_value_text(_pe(target), ns, name), 200, "no define value")
+
+
+@tool
+def eu5_hidden_defines(target: str) -> str:
+    """Defines the engine registers that no vanilla defines file declares, as 'NAMESPACE.NAME' (capped at 200 lines)."""
+    game = _target(target).data_path("vanilla_game")
+    return _limited(eu5_plugin.hidden_defines(_pe(target), game), 200, "no hidden defines")
+
+
 if __name__ == "__main__":
     mcp.run()

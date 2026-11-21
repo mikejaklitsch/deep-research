@@ -51,3 +51,33 @@ def test_define_value_149_ai_local_population_capacity():
     for k, w in want.items():
         assert abs(got[k]["refs"] - w["refs"]) <= 1, k
         assert set(w["funcs"]) <= set(got[k]["funcs"]), k
+
+
+def test_cli_defines_text():
+    rows = E.defines_text(PE.for_target(T.load("eu5-1.4.9")), "AI_LOCAL_POPULATION_CAPACITY")
+    assert rows and all(r.startswith("0x") and "\t" in r for r in rows)
+    assert any(r.endswith("NAI.AI_LOCAL_POPULATION_CAPACITY_UTILITY") for r in rows), rows[:3]
+
+
+def test_cli_modifier_text():
+    gold = _golden("modifier_globals_149.json")
+    k, v = next(iter(gold.items()))
+    pe = PE.for_target(T.load("eu5-1.4.9"))
+    assert E.modifier_text(pe, k) == [f"0x{k}\t{v}"]          # by address
+    assert E.modifier_text(pe, "0x" + k) == [f"0x{k}\t{v}"]
+    by_name = E.modifier_text(pe, "accept")                   # by name substring, case-insensitive
+    assert by_name and all("accept" in r.lower() for r in by_name)
+
+
+def test_cli_define_value_text():
+    t = T.load("eu5-1.4.9")
+    lines = E.define_value_text(PE.for_target(t), "NAI", "AI_LOCAL_POPULATION_CAPACITY_UTILITY")
+    gold = _golden("define_value_149_NAI_AI_LOCAL_POPULATION_CAPACITY_UTILITY.json")["globals"]
+    got = {ln.split("\t")[0] for ln in lines if ln.startswith("0x")}
+    assert got == set(gold)
+    assert any(ln.startswith("vtable 0x") for ln in lines)
+
+
+def test_cli_hidden_defines_text():
+    t = T.load("eu5-1.4.9")
+    assert E.hidden_defines(PE.for_target(t), t.data_path("vanilla_game")) == _golden("hidden_defines_149.json")["hidden"]

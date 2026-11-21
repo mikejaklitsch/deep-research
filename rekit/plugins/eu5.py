@@ -277,11 +277,55 @@ def card_text(t, addrs, cases=None):
     return CARD_NOTE + "".join(card(t, a, cases) + "\n\n" for a in addrs)
 
 
+# ---- text views for the CLI and MCP tools (rk eu5 defines / modifier / define-value / hidden-defines) -----------------
+def defines_text(pe, grep=""):
+    """'VA<TAB>NS.NAME' lines of defines(pe) by address, only names containing grep (case-insensitive)."""
+    return [f"{va}\t{name}" for va, name in sorted(defines(pe).items(), key=lambda kv: int(kv[0], 16))
+            if grep.lower() in name.lower()]
+
+
+def modifier_text(pe, key):
+    """'0xVA<TAB>name' lines of modifier_globals(pe): key is a global's address (0x...) if one matches, else the names
+    containing key (case-insensitive)."""
+    g = {int(k, 16): v for k, v in modifier_globals(pe).items()}
+    try:
+        va = int(key, 16)
+    except ValueError:
+        va = None
+    rows = [(va, g[va])] if va in g else [(k, v) for k, v in sorted(g.items()) if key.lower() in v.lower()]
+    return [f"0x{k:x}\t{v}" for k, v in rows]
+
+
+def define_value_text(pe, ns, name):
+    """Lines of define_value(pe, ns, name): each global with its ref count and functions, then the vtable slots."""
+    d = define_value(pe, ns, name)
+    out = []
+    for va, g in d["globals"].items():
+        out.append(f"{va}\trefs {g['refs']}\tfuncs {' '.join(g['funcs'])}".rstrip())
+    for vt, rows in d["vtables"].items():
+        out.append(f"vtable {vt}")
+        for k, fn, ops in rows:
+            out.append(f"  slot {k} {fn} {' '.join(ops)}".rstrip())
+    return out
+
+
 def add_cli(sub):
     from ..cli import hexaddr
     from .. import target as T
-    p = sub.add_parser("eu5", help="EU5 views: card (lambda card)")
+    p = sub.add_parser("eu5", help="EU5 views: card, defines, modifier, define-value, hidden-defines")
     s = p.add_subparsers(dest="cmd", required=True)
     c = s.add_parser("card", help="EU5 lambda card: kind, captured p values, labelled callees, decompile body")
     c.add_argument("addrs", nargs="+")
     c.set_defaults(func=lambda a: print(card_text(T.load(a.target), [hexaddr(x) for x in a.addrs]), end=""))
+    d = s.add_parser("defines", help="EU5 define values as 'VA<TAB>NS.NAME', names containing NAME-SUBSTRING")
+    d.add_argument("grep", nargs="?", default="")
+    d.set_defaults(func=lambda a: print("\n".join(defines_text(PE.for_target(T.load(a.target)), a.grep)) or "no defines"))
+    m = s.add_parser("modifier", help="EU5 modifier id global by address (0x...) or by name substring")
+    m.add_argument("key")
+    m.set_defaults(func=lambda a: print("\n".join(modifier_text(PE.for_target(T.load(a.target)), a.key)) or "no match"))
+    v = s.add_parser("define-value", help="where a define's value lives: globals with refs and functions, vtable slots")
+    v.add_argument("ns")
+    v.add_argument("name")
+    v.set_defaults(func=lambda a: print("\n".join(define_value_text(PE.for_target(T.load(a.target)), a.ns, a.name))))
+    h = s.add_parser("hidden-defines", help="defines the engine registers that no vanilla defines file declares")
+    h.set_defaults(func=lambda a: print("\n".join(hidden_defines(PE.for_target(T.load(a.target)), T.load(a.target).data_path("vanilla_game"))) or "no hidden defines"))

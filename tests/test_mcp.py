@@ -1,10 +1,11 @@
 """T13: mcp/server.py through a real MCP stdio client. Ghidra tools run only when RK_SKIP_GHIDRA is not set."""
-import asyncio, glob, os, sys, tarfile, tempfile
+import asyncio, glob, json, os, sys, tarfile, tempfile
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 ROOT = Path(__file__).resolve().parent.parent
+G = ROOT / "tests/golden/t5b"
 SERVER = ROOT / "mcp" / "server.py"
 GOLD_T5B = ROOT / "tests/golden/t5b_ntw"
 TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "dis_around", "dis_span", "dis_before",
@@ -13,6 +14,7 @@ TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "di
          "annotate_body", "symbol_get", "symbol_list", "match", "judge_run", "width",
          "rtti_classes", "rtti_vtable", "rtti_owners", "nav_tree", "nav_callers", "nav_refs", "replay", "rec_spec",
          "entfield", "luareg", "eu5_define", "eu5_modifier_global",
+         "eu5_defines", "eu5_modifier", "eu5_define_value", "eu5_hidden_defines",
          "eu5_card", "ntw_anim", "ntw_kvmap", "ntw_kvrefs", "seen", "sentinel_hits", "haiku_stats", "fstrings"}
 
 
@@ -24,10 +26,10 @@ async def _with_server(fn):
             return await fn(session)
 
 
-async def _call(s, name, **args):
-    res = await s.call_tool(name, args)
+async def _call(s, tool_name, /, **args):
+    res = await s.call_tool(tool_name, args)
     text = "".join(c.text for c in res.content if c.type == "text")
-    assert not res.isError, f"{name} {args}: protocol error: {text}"
+    assert not res.isError, f"{tool_name} {args}: protocol error: {text}"
     return text
 
 
@@ -151,4 +153,15 @@ def test_mcp_ghidra_ntw():
         assert len(dec) > 100, dec[:200]
         xr = await _call(s, "xrefs", target=t, addrs=["0x7ee750"])
         assert "0x7ee750 <-" in xr or xr == "no references", xr
+    _run(go)
+
+
+def test_mcp_eu5_define_value_smoke():
+    async def go(s):
+        out = await _call(s, "eu5_define_value", target="eu5-1.4.9", ns="NAI", name="AI_LOCAL_POPULATION_CAPACITY_UTILITY")
+        gold = json.loads((G / "define_value_149_NAI_AI_LOCAL_POPULATION_CAPACITY_UTILITY.json").read_text(encoding="utf-8"))
+        got = {line.split("\t")[0] for line in out.splitlines() if line.startswith("0x")}
+        assert got == set(gold["globals"]), out[:300]
+        assert "vtable 0x" in out, out[:300]
+        assert (await _call(s, "eu5_define_value", target="eu5-1.4.9", ns="NO", name="SUCH_DEFINE")) == "no define value"
     _run(go)
