@@ -15,9 +15,12 @@ if str(ROOT) not in sys.path:
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
-from rekit import disasm, ghidra  # noqa: E402
+from rekit import annotate, disasm, ghidra, nav, scan, symbols  # noqa: E402
+from rekit import match as matcher  # noqa: E402
 from rekit import target as T  # noqa: E402
 from rekit.cli import fmt, hexaddr  # noqa: E402
+from rekit.judge import core as judge_core  # noqa: E402
+from rekit.judge import retwidth  # noqa: E402
 from rekit.pe import for_target  # noqa: E402
 
 mcp = FastMCP("rekit", log_level="WARNING")
@@ -48,6 +51,20 @@ def _pe(name):
 
 def _va(addr):
     return hexaddr(addr)
+
+
+_indexes = {}
+
+
+def _index(name):
+    """The nav.Index for a target, built once per server process."""
+    if name not in _indexes:
+        _indexes[name] = nav.Index(_target(name))
+    return _indexes[name]
+
+
+def _fn(f):
+    return fmt(f) if f is not None else "none"
 
 
 @tool
@@ -151,6 +168,135 @@ def xrefs(target: str, addrs: list[str]) -> str:
     rows = ghidra.xrefs(_target(target), [_va(a) for a in addrs])
     return "\n".join(f"{fmt(to)} <- {fmt(frm)} {kind} in {fmt(fn) if fn is not None else '?'}"
                      for to, frm, kind, fn in rows) or "no references"
+
+
+# ---- T13.1: scan, nav, annotate, symbols, match, judge ------------------------------------------------------------
+
+
+@tool
+def refs(target: str, addr: str) -> str:
+    """Code references to one address (rip-relative, absolute, call and jump sites), with the containing function."""
+    va = _va(addr)
+    rs = scan.refs(_pe(target), [va])
+    return "\n".join(f"{fmt(va)} site {fmt(r.site)} {r.kind} func {_fn(r.func)}" for r in rs) or "no references"
+
+
+@tool
+def callers(target: str, addr: str, jumps: bool = True) -> str:
+    """E8 calls (and E9 jumps when jumps is true) to one address, with the containing function of each site."""
+    va = _va(addr)
+    rs = scan.callers(_pe(target), [va], jumps=jumps)
+    return "\n".join(f"{fmt(r.target)} {r.kind} {fmt(r.site)} func {_fn(r.func)}" for r in rs) or "no callers"
+
+
+@tool
+def ptrs(target: str, addr: str) -> str:
+    """Pointer-size slots outside code that hold addr, with the start of the vtable-like run each one sits in."""
+    va = _va(addr)
+    rows = scan.pointer_refs(_pe(target), va)
+    return "\n".join(f"{fmt(va)} at {fmt(slot)} run {fmt(run)} slot +0x{slot - run:x}"
+                     for slot, run in rows) or "no pointers"
+
+
+@tool
+def ops(target: str, value: str) -> str:
+    """Instructions that use value as an immediate or displacement operand."""
+    lines = scan.operand_search(_pe(target), value=_va(value))
+    return "\n".join(f"{fmt(l.address)}  {l.mnemonic} {l.op_str}".rstrip() for l in lines) or "no instructions"
+
+
+@tool
+def offset(target: str, off: str, any_use: bool = False) -> str:
+    """Instructions using [reg + off]: the writes to it, or every use when any_use is true; each with its function."""
+    pe = _pe(target)
+    lines = scan.offset_scan(pe, _va(off), writes_only=not any_use)
+    return "\n".join(f"{fmt(l.address)}  {l.mnemonic} {l.op_str}".rstrip() + f"  func {_fn(pe.func_of(l.address))}"
+                     for l in lines) or "no instructions"
+
+
+@tool
+def nav_known(target: str, query: str) -> str:
+    """Lines already written about an address (e.g. 0x7ee750) or about words in the notes."""
+    return nav.known_cmd(_index(target), [query]) or "nothing known"
+
+
+@tool
+def nav_card(target: str, addr: str) -> str:
+    """One navigator card for the function at addr: name, size, mark, label, callees and notes."""
+    return nav.card(_index(target), _va(addr))
+
+
+@tool
+def nav_show(target: str, addr: str, full: bool = False, part: int = 0) -> str:
+    """Known notes, then the decompiled C of the function at addr with callees labelled (part N for long functions)."""
+    ix = _index(target)
+    a = _va(addr)
+    return (nav.known_block(ix, a) + "\n" + nav.show(ix, a, full=full, part=part or None)).strip()
+
+
+@tool
+def nav_search(target: str, pattern: str, limit: int = 200) -> str:
+    """Regex search over labels, names and decompiled C; each hit gives the function address."""
+    return nav.search(_index(target), pattern, limit=limit) or "no matches"
+
+
+@tool
+def annotate_body(target: str, path: str) -> str:
+    """Card view of one decompiled C file on disk (callees labelled, magic numbers named). Nothing is written."""
+    t = _target(target)
+    ann = annotate.for_target(t)
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    return "\n".join(ann.body(ann.callees(text)))
+
+
+@tool
+def symbol_get(target: str, addr: str) -> str:
+    """The symbol recorded at addr: label, mark, anchors and what verified it."""
+    va = _va(addr)
+    s = symbols.for_target(_target(target)).get(va)
+    if s is None:
+        raise KeyError(f"no symbol at {fmt(va)}")
+    return f"{fmt(va)}\t{s.text}\t{s.mark}\t{','.join(s.anchors)}\t{s.verified_by}"
+
+
+@tool
+def symbol_list(target: str, grep: str = "") -> str:
+    """Every symbol of a target as 'addr<TAB>label', optionally only labels containing grep (case-insensitive)."""
+    syms = symbols.for_target(_target(target))
+    rows = [f"{fmt(va)}\t{s.text}" for va, s in sorted(syms.by_addr.items())
+            if not grep or grep.lower() in s.text.lower()]
+    return "\n".join(rows) or "no symbols"
+
+
+@tool
+def match(addr: str, from_target: str, to_target: str, top: int = 5) -> str:
+    """Best matches in to_target for the function at addr in from_target (cross-build matcher; about 15 s)."""
+    ta, tb = _target(from_target), _target(to_target)
+    va = _va(addr)
+    rows = matcher.match(for_target(ta), va, for_target(tb), top, ta.work_dir(), tb.work_dir())
+    return "\n".join(f"{fmt(vb)} {sc:.4f} {why}" for vb, sc, why in rows) or "no matches"
+
+
+@tool
+def judge_run(target: str, addr: str) -> str:
+    """Replay judge for one function: runs its saved cases against the kernel for that address (EU5 kernels)."""
+    t = _target(target)
+    cases = t.data_path("cases")
+    kernels = t.data_path("kernels")
+    if not cases or not kernels:
+        raise ValueError("target has no [data] cases or kernels folder")
+    va = _va(addr)
+    res = judge_core.run_cases(cases, kernels, for_target(t), addr=f"{va:x}")
+    if not res:
+        return f"no cases for {fmt(va)}"
+    return "\n".join(judge_core.line(e) for e in res.values())
+
+
+@tool
+def width(target: str, addr: str) -> str:
+    """Return width of the function at addr: u8 (AL only), u32 (all of EAX) or ? (unclear)."""
+    va = _va(addr)
+    return f"{va:x} {retwidth.width(_pe(target), va)}"
 
 
 if __name__ == "__main__":

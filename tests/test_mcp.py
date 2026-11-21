@@ -7,7 +7,9 @@ from mcp.client.stdio import stdio_client
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "mcp" / "server.py"
 TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "dis_around", "dis_span", "dis_before",
-         "decompile", "xrefs"}
+         "decompile", "xrefs",
+         "refs", "callers", "ptrs", "ops", "offset", "nav_known", "nav_card", "nav_show", "nav_search",
+         "annotate_body", "symbol_get", "symbol_list", "match", "judge_run", "width"}
 
 
 async def _with_server(fn):
@@ -72,6 +74,21 @@ def test_mcp_disasm_ntw():
         around = await _call(s, "dis_around", target=t, addr="0x7ee750", before=6, count=10)
         assert "=> 0x7ee750" in around, around
         assert (await _call(s, "ptrs_to", target=t, addr="0x7ee750", limit=3)).startswith("0x7ee750")
+    _run(go)
+
+
+def test_mcp_new_tools_smoke():
+    async def go(s):
+        hits = await _call(s, "refs", target="eu5-1.4.9", addr="0x14c8a1e94")
+        assert "site 0x14456aad3" in hits, hits[:300]      # disp field of the instruction at 0x14456aad0
+        card = await _call(s, "nav_card", target="ntw-1.3.0", addr="0x7ee750")
+        assert "FUN_007ee750" in card, card[:300]
+        m = await _call(s, "match", addr="0x145671100", from_target="eu5-1.4.0", to_target="eu5-1.4.9", top=5)
+        assert "0x147ec6750" in m, m[:300]
+        w = await _call(s, "width", target="ntw-1.3.0", addr="6a23d0")
+        assert w.endswith(" u8"), w
+        bad = await _call(s, "nav_card", target="no-such-target", addr="0x1000")
+        assert bad.startswith("error:"), bad
     _run(go)
 
 
