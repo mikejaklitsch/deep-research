@@ -24,6 +24,8 @@ GHIDRA_HEADLESS_MAXMEM), so old sessions ran with a 2G heap. T2 goldens partly c
 - No em dashes in docs or comments.
 - Never `rm -rf` or any recursive delete, including scratch and temp directories. Move unwanted files or folders
   into a `mktemp -d /tmp/rk-retired.XXXX` folder, or use a fresh `mktemp -d` per run. Every brief repeats this rule.
+- Never move, rename or delete a folder you did not create (agents share `/tmp/rk-*` names; one moved another's
+  sandbox on 2026-11-20).
 
 ## Boundary
 
