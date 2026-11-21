@@ -5,7 +5,10 @@ Goal: Deep Research is the only home for reverse-engineering tooling. Fast, accu
 repointed here and old files are moved into one `mktemp -d /tmp/...` folder per task.
 
 Status: FINAL (revision 3). Approved by the adversarial reviewer on 2026-11-20 after 2 rounds (7 blockers and 6
-speedups adopted). Waiting for user approval. Only the baseline commit (7e68d81) exists.
+speedups adopted). Approved by the user 2026-11-20.
+
+Progress: T0a done, T1 done (5/5 tests; func_of fixes eupe's padding and leaf-function attribution), T3 goldens
+captured. Running: T3 (Haiku calibration), T4 (Opus).
 
 ## Rules for every task
 
