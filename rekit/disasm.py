@@ -115,7 +115,10 @@ def around(pe, va, before=40, count=30):
     k = next(i for i, l in enumerate(lines) if l.address == va)
     head = [l for l in lines[:k] if l.address >= va - before]
     # Window size as the old tool: count + before // 3 + 1 lines in all, counted from the first line shown.
-    return (head + lines[k:])[:count + before // 3 + 1]
+    size = count + before // 3 + 1
+    if len(head) >= size:                      # many short lines (int3 padding) before va: keep va in the window
+        head = head[len(head) - size + 1:]
+    return (head + lines[k:])[:size]
 
 
 def span(pe, start, end):
