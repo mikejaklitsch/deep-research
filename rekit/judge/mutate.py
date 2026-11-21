@@ -60,8 +60,10 @@ def run(t, addr, dirs, max_n=60):
     addr = addr.lower().replace("0x", "").lstrip("0")
     kdir = t.data_path("kernels_dir")
     src = (kdir / f"rs/src/k/k_{addr}.rs").read_text()
-    tmp = Path(tempfile.mkdtemp(prefix=f"mut_{addr}_"))
-    shutil.copytree(kdir / "rs", tmp / "rs", ignore=shutil.ignore_patterns("target"))
+    # One reused scratch folder per kernel (no recursive delete; cargo's target/ stays warm between runs).
+    tmp = Path(tempfile.gettempdir()) / "rk-mut" / addr
+    tmp.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(kdir / "rs", tmp / "rs", ignore=shutil.ignore_patterns("target"), dirs_exist_ok=True)
     for f in (tmp / "rs/src/k").glob("k_*.rs"):
         if f.name != f"k_{addr}.rs":
             f.unlink()
