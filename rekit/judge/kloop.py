@@ -7,8 +7,9 @@ status file). Hands-off: record, translate (Haiku), judge, repair the spec, acce
                          [--root DIR] [--kernels DIR] [--status FILE]
 
 Paths default from the target's [data] table: kernels_dir, kernels_status, and root (the project the lab and judge
-tools run in; recordings are root-relative runs/rec/TAG). --tools is the folder of the game-side tools still called
-as programs (rec_lab.sh, replay.py, spec_repair.py, rec_spec.py, mutate.py, sentinel.py), default ROOT/tools.
+tools run in; recordings are root-relative runs/rec/TAG). --tools is the folder of rec_lab.sh (it runs the game, so it
+stays a program), default ROOT/tools. Replay, spec, spec repair, mutation, sentinels and the kfeed call tree are the
+rekit ports, called in process (Cfg holds one injectable callable for each).
 
 Inputs:
   KDIR/queue.tsv      ADDR LAB : functions to translate and the lab that reaches them. A function with no
@@ -26,16 +27,20 @@ kernel is checked again over its cases (a new recording may make it pass or fail
 rest; then the lead checks: held-out split, spec repair, mutation score. A function is accepted when both splits pass
 and every block ran; the mutation score is a note (survivors are edges the cases never reach), not a gate.
 Translators go through rekit.waves (Cfg.cmd is injectable; tests use a stub)."""
-import argparse, collections, json, os, random, re, subprocess, sys, time
+import argparse, collections, contextlib, dataclasses, io, os, random, re, subprocess, threading, time
 from pathlib import Path
 
 from .. import waves
 
 
 class Cfg:
-    """Where the loop reads and writes, and how it runs the outside tools. Tests build one over a copy."""
+    """Where the loop reads and writes, and how it runs the outside tools. Tests build one over a copy.
+    replay, spec, spec_repair, mutate (functions) and sentinel (module) default to the rekit ports; a test may pass
+    stubs for the ones that need a cargo-built kernel."""
     def __init__(self, root, kdir=None, status=None, tools=None, nav=None, cargo=None, cmd=None, target=None,
-                 brief="~/ntw-ai-bridge/re/briefs/translate.md", sleep=time.sleep, index=None):
+                 brief="~/ntw-ai-bridge/re/briefs/translate.md", sleep=time.sleep, index=None, replay=None,
+                 spec=None, spec_repair=None, mutate=None, sentinel=None):
+        from . import mutate as mu, rec, replay as rp, sentinel as se, spec_repair as sr
         self.root = Path(root)
         self.kdir = Path(kdir) if kdir else self.root / "kernels"
         self.status = Path(status) if status else self.kdir / "status.tsv"
@@ -43,10 +48,47 @@ class Cfg:
         self.nav = nav or os.path.expanduser("~/tools/ntw-nav")
         self.cargo = cargo or os.path.expanduser("~/.cargo/bin/cargo")
         self.cmd, self.target, self.brief, self.sleep = cmd, target, brief, sleep
-        self.index = index      # kfeed --chaos: () -> navigator index (default rekit.nav.Index of the target)
+        self.index = index      # kfeed: () -> navigator index (default rekit.nav.Index of the target)
+        self.replay, self.spec = replay or rp.replay, spec or rec.spec
+        self.spec_repair, self.mutate, self.sentinel = spec_repair or sr.run, mutate or mu.run, sentinel or se
+        self._t = None
 
-    def py(self, name):
-        return [sys.executable, str(self.tools / name)]
+    def t(self):
+        """The target with its [data] kernel and recording paths set to this loop's folders (the ports read them)."""
+        if self._t is None:
+            from .. import target as T
+            t = self.target or T.load()
+            self._t = dataclasses.replace(t, data={**t.data, "kernels_dir": str(self.kdir), "root": str(self.root),
+                                                   "kernels_status": str(self.status),
+                                                   "recordings": str(self.root / "runs/rec")})
+        return self._t
+
+    def dirs(self, rec):
+        """A comma list of root-relative recordings as folders."""
+        return [self.root / d for d in rec.split(",") if d]
+
+
+ENV = threading.Lock()   # the ports read KBIN, REPLAY_LEAD and REPLAY_PROBE from os.environ (mutate and spec_repair
+                         # set them too): one port call at a time may change the environment
+
+
+@contextlib.contextmanager
+def _env(**kw):
+    with ENV:
+        saved = {k: os.environ.get(k) for k in kw}
+        os.environ.update(kw)
+        try:
+            yield
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def kbin(a):
+    return f"/tmp/kt_{a}/release/ntw_kernels"
 
 
 C = None   # the Cfg of the running loop (set by run(), kfeed())
@@ -381,20 +423,20 @@ def par(fn, xs):
 
 def kbuild(a):
     """Build one kernel alone (a broken kernel elsewhere cannot block it); returns the binary path or None."""
-    t = f"/tmp/kt_{a}"
     r = subprocess.run([C.cargo, "build", "--release", "-q"], cwd=C.kdir / "rs",
-                       env=dict(os.environ, KERNELS=a, CARGO_TARGET_DIR=t), capture_output=True, text=True)
-    return None if r.returncode else f"{t}/release/ntw_kernels"
+                       env=dict(os.environ, KERNELS=a, CARGO_TARGET_DIR=f"/tmp/kt_{a}"), capture_output=True, text=True)
+    return None if r.returncode else kbin(a)
 
 
 def replay(a, rec, split):
-    env = dict(os.environ, REPLAY_LEAD="1", KBIN=f"/tmp/kt_{a}/release/ntw_kernels")
-    r = subprocess.run([*C.py("replay.py"), a, rec, "--split", split, "--json", "--show", "0"],
-                       cwd=C.root, env=env, capture_output=True, text=True)
+    """rekit.judge.replay over a's recordings with its own kernel build; the rows the old replay.py --json gave."""
     try:
-        return json.loads(r.stdout.strip().splitlines()[-1])
-    except (IndexError, json.JSONDecodeError):
-        return {"cases": 0, "pass": 0, "fail_kinds": {"replay_error": 1}, "stderr": r.stderr[-300:]}
+        with _env(REPLAY_LEAD="1", KBIN=kbin(a)):
+            return C.replay(C.t(), a, C.dirs(rec), split=split, show=0)
+    except MemoryError:
+        return {"fn": a, "cases": 0, "pass": 0, "fail_kinds": {"too_big": 1}}
+    except (Exception, SystemExit) as e:    # not registered, no cases, a crash: the old tool printed no JSON row
+        return {"cases": 0, "pass": 0, "fail_kinds": {"replay_error": 1}, "stderr": str(e)[-300:]}
 
 
 def translate_one(a, rec):
@@ -437,9 +479,12 @@ def check(a, s):
     else:
         s.update(state="dev_fail", note=f"{allr['pass']}/{allr['cases']} {kinds}")
     if "missing_input" in kinds or allr.get("unobserved_writes"):
-        r = subprocess.run([*C.py("spec_repair.py"), a, s["rec"]], cwd=C.root, capture_output=True, text=True,
-                           env=dict(os.environ, KBIN=f"/tmp/kt_{a}/release/ntw_kernels"))
-        added = [l for l in r.stdout.splitlines() if l and not l.startswith("unresolved")]
+        try:
+            with _env(KBIN=kbin(a)):
+                added = C.spec_repair(C.t(), a, C.dirs(s["rec"]))
+        except (Exception, SystemExit) as e:
+            log(f"spec repair {a}: {e!r}")
+            added = []
         if added:
             s.update(state="gap", note=s["note"] + f"; spec +{len(added)} lines")
         elif "missing_input" in kinds and spec_newer(a, s["rec"]):
@@ -476,15 +521,16 @@ def spec_newer(a, rec):
     last = C.root / rec.split(",")[-1] / "spec.txt"
     if not last.exists():
         return False
-    now = subprocess.run([*C.py("rec_spec.py"), "--no-blocks", a], cwd=C.root, capture_output=True, text=True).stdout
+    try:
+        now = C.spec(C.t(), [a], blocks=False, log=io.StringIO())
+    except Exception:   # the old rec_spec.py run printed nothing
+        now = ""
     return bool(spec_lines(now, a) - spec_lines(last.read_text(), a))
 
 
 def feed(a):
     """Queue more functions: from the chaos coverage survey first, else callees of queued functions (kfeed below,
     in process; its printed lines are captured as the old subprocess output was)."""
-    import contextlib, io
-
     def kf(**kw):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -524,7 +570,6 @@ def run(cfg, a):
     hold the same function: the recorder takes new/gap (and partial with --deepen), the main thread recorded/dev_fail/
     held_fail. One lock guards the state; it is held through each check, never through a game run or a wave.
     a: the parsed kloop arguments (rounds, jobs, only, deepen, sentinels, feed)."""
-    import threading
     _use(cfg)
     _reset()
     sleep = cfg.sleep
@@ -697,15 +742,17 @@ def run(cfg, a):
                     parts = {x: s["rec"] for x, s in st.items() if s["state"] == "partial" and s["rec"]}
                 sent = C.root / "runs/sentinels_next.txt"
                 try:
-                    sentinel = _sentinel()
-                    log(f"sentinels: {sentinel.build(parts, {x for x, _ in xs}, sent)} unrun blocks trapped")
+                    se = C.sentinel
+                    n = se.build({x: C.dirs(r) for x, r in parts.items()}, {x for x, _ in xs}, sent,
+                                 se.unreachable(C.kdir / "unreachable.tsv"))
+                    log(f"sentinels: {n} unrun blocks trapped")
                 except Exception as e:   # sentinels are extra: a failure here must not stop the battle
                     log(f"sentinels: build failed {e!r}")
                     sent = None
             rec = record(lab, v, [x for x, _ in xs], sent)
             if rec and sent:
                 try:
-                    hs = _sentinel().hits(C.root / rec)
+                    hs = C.sentinel.hits(C.root / rec)
                     with open(SENT_HITS, "a") as f:
                         for fn, b, ms in hs:
                             f.write(f"{fn}\t{b}\t{lab}\t{Path(rec).name}\t{ms}\n")
@@ -775,9 +822,13 @@ def run(cfg, a):
 
     def mut(x):
         rec = st[x]["rec"]
-        m = subprocess.run(["nice", "-n", "19", *C.py("mutate.py"), x, rec, "--max", "40"], cwd=C.root,
-                           env=dict(os.environ, REPLAY_LEAD="1"), capture_output=True, text=True).stdout
-        first = next((l for l in m.splitlines() if "mutants caught" in l), "mutate: no output")
+        try:
+            with _env(REPLAY_LEAD="1"):
+                r = C.mutate(C.t(), x, C.dirs(rec), max_n=40)
+            first = f"{r['addr']}: {r['killed']}/{r['n']} mutants caught" + (
+                f" ({r['broken']} did not compile)" if r["broken"] else "")
+        except (Exception, SystemExit):
+            first = "mutate: no output"
         with lock:
             if st[x]["state"] in ("accepted", "partial") and st[x]["rec"] == rec and "mutants pending" in st[x]["note"]:
                 st[x]["note"] = st[x]["note"].replace("mutants pending", first)
@@ -902,14 +953,6 @@ def run(cfg, a):
     log("final: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
 
 
-def _sentinel():
-    """The sentinel builder (game-side tool, not ported yet): imported from the tools folder."""
-    if str(C.tools) not in sys.path:
-        sys.path.insert(0, str(C.tools))
-    import sentinel
-    return sentinel
-
-
 # ---- kfeed ---------------------------------------------------------------------------------------------------------
 # Grow the queue outward from what is already queued: a function's callees run when it runs, so they inherit its lab.
 # Picks game functions (not library), not yet queued, of a size a scout can translate. Run it again later to take the
@@ -929,12 +972,15 @@ def queued():
     return out
 
 
-def kfeed_chaos(a, q):
+def _index():
     if C.index:
-        ix = C.index()
-    else:
-        from .. import nav, target as T
-        ix = nav.Index(C.target or T.load())
+        return C.index()
+    from .. import nav, target as T
+    return nav.Index(C.target or T.load())
+
+
+def kfeed_chaos(a, q):
+    ix = _index()
     reach = {}
     for l in open(C.root / "re/coverage/chaos_reach.tsv"):
         f = l.split()
@@ -998,11 +1044,14 @@ def kfeed_run(a):
     q = queued()
     if a.chaos:
         return kfeed_chaos(a, q)
-    new = {}
+    from .. import nav
+    new, ix = {}, None
     for addr, lab in q.items():
         if not lab:
             continue
-        tree = subprocess.run([C.nav, "tree", addr, "--depth", str(a.depth)], capture_output=True, text=True).stdout
+        if ix is None:
+            ix = _index()
+        tree = nav.tree(ix, int(addr, 16), a.depth)
         for l in tree.splitlines()[1:]:
             m = LINE.match(l)
             if not m:
@@ -1055,7 +1104,7 @@ def add_cli(sub):
     p.add_argument("--deepen", action="store_true", help="re-record partial functions under untried lab variants")
     p.add_argument("--sentinels", action="store_true", help="trap partial functions' unrun blocks in every battle (DLL v7f)")
     p.add_argument("--feed", type=int, default=0, help="when fewer than 20 are live, queue up to N more (kfeed)")
-    p.add_argument("--tools", help="folder of the game-side tools (default ROOT/tools)")
+    p.add_argument("--tools", help="folder of rec_lab.sh (default ROOT/tools)")
     _paths(p)
     p.set_defaults(func=kloop)
     f = sub.add_parser("kfeed", help="grow the kernel queue from queued functions' callees or the chaos survey")
