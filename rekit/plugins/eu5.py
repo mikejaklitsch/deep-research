@@ -1,12 +1,21 @@
-"""EU5 plugin (minimal, T5a): wires the existing defines and modifier-global data and the fixed-point magic constants
-into rekit.annotate. T5b ports the define scanners, hidden defines, modifier ids and GUI names into this module.
+"""EU5 plugin: define names, modifier id globals and fixed-point magic constants for rekit.annotate.
 
-    register(ann, target)   fills ann.global_hooks and ann.magic
+    defines(pe)          {"0x14fb7f418": "NAI.AI_BUILDING_PROFIT_MARGIN_THRESHOLD"}   1.4.3+ registrar pattern
+    modifier_globals(pe) {"14fb2d3e1": "Accept (id from 0x140b14990)"}                  modifier id globals
+    register(ann, t)     fills ann.global_hooks and ann.magic; the two tables are cached in work/<target>/
+
+Ported from tools/eu5re/defines.py and tools/eu5re/modnames.py (goldens: tests/golden/t5b/README.md). modnames.py
+decoded with capstone; here the instruction boundary and length come from rekit.scan.containing.
 """
 import json
+import re
 
-# Fixed-point magic constants as card.py named them (2^30 fixed point, 1e5 scaled values).
+from .. import pe as PE
+from .. import scan as SC
+
+REGISTRAR = 0x144CCA9C0      # the registrar whose id globals are not tagged
 MAGIC = {
+    # Fixed-point magic constants as card.py named them (2^30 fixed point, 1e5 scaled values).
     "0x29f16b11c6d1e109": "/1e5 (magic)", "-0x29f16b11c6d1e109": "/1e5 (magic)", "0xa7c5ac471b48": "/1e5 (magic)",
     "0xc340": "from_1e5 half", "0xb504f333": "mul_1e5 overflow guard", "0x16a09e667": "mul_1e5 overflow guard",
     "0x7fffffffdfffffff": "div_fx reciprocal", "0x40000000": "1.0", "-0x40000000": "-1.0", "0x20000000": "0.5",
@@ -14,16 +23,71 @@ MAGIC = {
     "0x7fffffffffffffff": "I64_MAX", "-0x8000000000000000": "I64_MIN", "0x14fb292c8": "null object",
 }
 
+# Define registrar setup: lea rdx,[ns]; lea r8,[name]; lea r9,[addr]; jmp (the 1.4.3+ layout). Offsets of the three
+# disp32 fields from the match start: 6, 13 and 20; each instruction ends 4, 7 and 10 bytes after its field.
+DEFINE_RE = re.compile(rb"\x48(?:\x8b\xca|\x89\xd1)\x48\x8d\x15(....)\x4c\x8d\x05(....)\x4c\x8d\x0d(....)\xe9", re.S)
+LEA_RE = re.compile(rb"[\x40-\x4f]?\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")   # lea reg, [rip+d]
+MOV_W_RE = re.compile(rb"\x66\x89\x05")                                        # mov word ptr [rip+d], ax
+CALL_RE = re.compile(rb"\xe8")                                                  # call rel32
+CALL_IND_RE = re.compile(rb"\xff\x15")                                          # call qword ptr [rip+d]
 
-def load_globals(defines_path=None, modifiers_path=None):
-    """{va: note}: defines as NAI.NAME, then modifier id globals as 'modifier NAME' where no define is."""
-    d = {}
-    if defines_path and defines_path.exists():
-        d = {int(k, 16): v for k, v in json.load(open(defines_path, encoding="utf-8")).items()}
-    if modifiers_path and modifiers_path.exists():
-        for k, v in json.load(open(modifiers_path, encoding="utf-8")).items():
-            d.setdefault(int(k, 16), "modifier " + v)
-    return d
+
+def defines(pe):
+    """{hex VA of the define's value: 'NAMESPACE.NAME'} from the CDefineRegistryHelper registrations in .text."""
+    sec = pe.text()
+    t = bytes(pe.bytes_of(sec))
+    out = {}
+    for m in DEFINE_RE.finditer(t):
+        p = pe.base + sec.rva + m.start()
+        ns = p + 10 + pe.s32(p + 6)
+        nm = p + 17 + pe.s32(p + 13)
+        ad = p + 24 + pe.s32(p + 20)
+        out[f"0x{ad:x}"] = f"{pe.cstr(ns)}.{pe.cstr(nm)}"
+    return out
+
+
+def _events(pe):
+    """(VA, kind, value) of every lea rip, mov word ptr [rip], ax and call in .text, in address order. A call's value is
+    its operand as modnames.py printed it: '0x<target>' for E8, 'qword ptr [rip + 0x<d>]' for FF 15.
+    Candidates are byte matches; each is kept only when rekit.scan decodes an instruction of that kind starting there."""
+    sec = pe.text()
+    t = bytes(pe.bytes_of(sec))
+    base = pe.base + sec.rva
+    ev = []
+    for rx, kind, mnem in ((LEA_RE, "lea", "lea"), (MOV_W_RE, "mov", "mov"), (CALL_RE, "call", "call"),
+                           (CALL_IND_RE, "call", "call")):
+        for m in rx.finditer(t):
+            va = base + m.start()
+            ins = SC.containing(pe, va)
+            if not ins or ins[0] != va or ins[2] != mnem:
+                continue
+            end = va + ins[1]
+            if kind == "call" and t[m.start()] == 0xE8:
+                ev.append((va, kind, f"0x{pe.s32(va + 1) + va + 5:x}"))
+            elif kind == "call":
+                d = pe.s32(end - 4)
+                ev.append((va, kind, f"qword ptr [rip + 0x{d:x}]" if d >= 0 else f"qword ptr [rip - 0x{-d:x}]"))
+            else:
+                ev.append((va, kind, end + pe.s32(end - 4)))
+    ev.sort()
+    return ev
+
+
+def modifier_globals(pe):
+    """{hex VA of a modifier id global: name} for the globals a registrar call stores ax into (modnames.py rules):
+    the last rip-relative lea string before the store names it; the last direct call before it is the registrar."""
+    last, prev, out = None, None, {}
+    for va, kind, target in _events(pe):
+        if kind == "lea":
+            s = pe.cstr(target, 80)
+            # ASCII only: a lea into code or binary data gives latin1 'letters' that modnames.py never named
+            last = s if s and len(s) >= 3 and s.isascii() and s.replace("_", "").isalnum() else last
+        elif kind == "call":
+            prev = target
+        elif last:
+            out[f"{target:x}"] = last if prev == f"0x{REGISTRAR:x}" else f"{last} (id from {prev})"
+            last = None
+    return out
 
 
 def define_hook(table):
@@ -38,6 +102,21 @@ def define_hook(table):
     return hook
 
 
+def _cached(t, name, compute):
+    """compute(pe) for target t, kept in work/<target>/<name>.json; the cache is used only for the same md5."""
+    f = t.work_dir() / f"{name}.json"
+    if f.exists():
+        c = json.loads(f.read_text(encoding="utf-8"))
+        if t.md5 and c.get("md5") == t.md5:
+            return c["data"]
+    data = compute(PE.for_target(t))
+    f.write_text(json.dumps({"md5": t.md5, "data": data}, indent=0), encoding="utf-8")
+    return data
+
+
 def register(ann, t):
-    ann.global_hooks.append(define_hook(load_globals(t.data_path("defines"), t.data_path("modifier_globals"))))
+    table = {int(k, 16): v for k, v in _cached(t, "defines", defines).items()}
+    for k, v in _cached(t, "modifier_globals", modifier_globals).items():
+        table.setdefault(int(k, 16), "modifier " + v)
+    ann.global_hooks.append(define_hook(table))
     ann.magic.update(MAGIC)
