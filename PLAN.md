@@ -244,11 +244,15 @@ T0b captures goldens in the background before each wave.
 Done (2026-11-20): every build task: T0a, T1, T2a, T2b, T3, T4, T5a, T5b (gui_name not ported: no 1.4.9 golden),
 T6a, T6b, T7a-d, T8a, T8b (tools, vtables, build and loop), T9a, T10a, T10b-1..5 (kloop calls the ports in process),
 T11a, T11b (copied; originals stay until the cutover), T11c (offline tools), T12, T13.0-13.3, T15 draft (docs/rk.md).
-Open: T9b and live Frida checks (need the user's OK and a time the game can spare), T14 (inventory in
-work/t14_inventory.md, then the user's approval), NTW cutover. Remaining waves:
-{T2a, T5a, T9a, T8b Haiku tools} {T10a, T2b, T5b, T6a, T6b, T7a, T8a, T11b, T10b-1}
-{T7b, T7c, T7d, T11a, T10b-2, T10b-3, T10b-5, T8b scripts, T13 per module} {T11c, T12, T10b-4}
-{T14, T15, NTW cutover}. T9b and live T11 checks whenever the user's game can spare it.
+T14, T15 and the NTW cutover done (2026-11-20 evening): settings hook runs rekit.known_hook; rekit MCP registered at
+user scope (ntw-nav MCP removed); docs, memories, NTW Research notes, SUL (engine.py on rekit.fixedpoint, verify_emu on
+rekit.emu) repointed; bridge archived to work/ntw-cutover/ntw-ai-bridge-20261120.tar.zst, then 23 bridge pipeline
+scripts, 18 scanners and the ~/tools wrappers (ntw-nav, ntw-nav-blind, ndec, ndec-typed, nblocks) became shims over
+rekit; old tools retired to /tmp/rk-retired.* with a durable copy in work/ntw-cutover/retired-20261120.tar.zst.
+Kept (no matching rk option yet): bridge covreport.py, type_infer.py, field_match.py, typed_build.sh, typed_loop.sh;
+SUL hook/run_hook.py and the TDJ copy (test-runs cap_scores.sh uses it; rk frida not checked live); ~/tools/eu5re/win
+and kernels/ (T9b live tools); gscripts/; pp-engine-research (separate repo).
+Open: T9b and live Frida checks (need the user's OK and a time the game can spare).
 At most 3 Opus agents at once; Haiku pieces fill the gaps.
 
 ## Who runs what

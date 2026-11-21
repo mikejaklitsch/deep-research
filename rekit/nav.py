@@ -630,4 +630,4 @@ def add_cli(sub):
                 print(text)
             if code:
                 sys.exit(code)
-        c.set_defaults(func=go)
+        c.set_defaults(func=go, passthrough=True)

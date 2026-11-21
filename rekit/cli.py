@@ -53,7 +53,13 @@ def main(argv=None):
             continue                        # module not written yet (task pending)
         if hasattr(mod, "add_cli"):
             mod.add_cli(sub)
-    a = ap.parse_args(argv)
+    # Pass-through commands (set_defaults(passthrough=True), e.g. rk nav show --full ADDR) parse their own flags:
+    # argparse.REMAINDER cannot take a leading option, so unknown leading flags go back in front of their args.
+    a, extra = ap.parse_known_args(argv)
+    if extra:
+        if not getattr(a, "passthrough", False):
+            ap.error("unrecognized arguments: " + " ".join(extra))
+        a.args = extra + a.args
     try:
         a.func(a)
     except BrokenPipeError:

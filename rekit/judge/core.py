@@ -22,7 +22,6 @@ import sys
 import traceback
 from pathlib import Path
 
-from ..emu import Emulator, Frozen
 from . import kernel_lib
 from .cases import case_files, read_rows
 from .eu5 import USED, site
@@ -34,6 +33,7 @@ def emulator(pe, r):
     """A fresh emulator over a case row's saved pages, with its stack bytes at rsp."""
     if "pages" not in r:
         raise RuntimeError("case has no saved pages (a live case needs the Live backend)")
+    from ..emu import Emulator, Frozen          # unicorn loads only here: NTW replay, kloop and the bridge shims skip it
     return Emulator(Frozen.from_case(pe, r), overlays={int(r["rsp"], 0): bytes.fromhex(r["stk"])}, tid=r.get("tid"))
 
 
