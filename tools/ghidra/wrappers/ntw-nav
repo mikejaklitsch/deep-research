@@ -1,3 +1,0 @@
-#!/bin/bash
-# Napoleon.exe function navigation (cards, call trees, labelled decompiles). See ntw-nav help.
-exec python3 /home/mjaklitsch/ntw-ai-bridge/tools/ntw_nav.py "$@"

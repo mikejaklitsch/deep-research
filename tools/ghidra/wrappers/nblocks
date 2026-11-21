@@ -1,4 +1,0 @@
-#!/bin/bash
-# Basic blocks of functions (read-only Ghidra session): nblocks OUTFILE ADDR...  -> fn, start, end, successors
-O=$(realpath -m "$1"); shift
-cd ~/ghidra_ntw && MAXMEM=12G flock ~/ghidra_ntw/.ndec.lock ~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless ~/ghidra_ntw ntw -process Napoleon.exe -noanalysis -readOnly -scriptPath ~/tools/gscripts -postScript BlockStarts.java "$O" $(printf '0x%s ' "$@") 2>&1 | grep -E "BlockStarts.java>|ERROR" | head

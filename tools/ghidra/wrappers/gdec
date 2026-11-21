@@ -1,3 +1,0 @@
-#!/bin/bash
-# Decompile EU5 1.4 functions with Ghidra headless. Usage: gdec 0xADDR [0xADDR...]; output in ~/ghidra_proj/out/f_<addr>.c
-cd ~/ghidra_proj && MAXMEM=12G ~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless ~/ghidra_proj eu5 -process eu5_140.exe -noanalysis -scriptPath ~/tools/gscripts -postScript DecompileAt.java /home/mjaklitsch/ghidra_proj/out "$@" 2>&1 | grep -E "DecompileAt.java>|ERROR" 

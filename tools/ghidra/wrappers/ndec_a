@@ -1,4 +1,0 @@
-#!/bin/bash
-# Decompile in Ghidra project copy 'a'. Usage: ndec_a [--containing] 0xADDR...; output ~/ghidra_ntw_a/out/f_<entry>.c
-S=DecompileAt.java; [ "$1" = "--containing" ] && { S=DecompileContaining.java; shift; }
-cd ~/ghidra_ntw_a && MAXMEM=8G ~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless ~/ghidra_ntw_a ntw -process Napoleon.exe -noanalysis -readOnly -scriptPath ~/tools/gscripts -postScript $S /home/mjaklitsch/ghidra_ntw_a/out "$@" 2>&1 | grep -E '\.java>|ERROR'

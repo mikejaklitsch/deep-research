@@ -1,7 +1,0 @@
-# addr	one-line meaning (EU5 1.4.9). Card uses these for callees.
-141b82b60	converter builder (out, target_id, CURVE, pred, lam2, lam3): the lambda's last call; its CURVE is what the kernel returns
-147f64500	loan interest curve (kind 5) for a gold value
-147fa3ef0	current value of a currency: returns a pointer to an i64 1e5 value
-1404a5d30	TLS accessor: returns a pointer to a per-thread singleton slot
-143aa09f0	keyed vector lookup (container, key): returns a pointer to the value or null
-14001c8f0	date/handle helper (unlabelled detail): call it
