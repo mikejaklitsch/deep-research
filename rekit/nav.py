@@ -1,7 +1,7 @@
 """Navigator: fast lookups over one target's functions for RE sessions and scout agents (ntw_nav, made target-generic).
 
-    rk -t ntw-1.3.0 nav card 0x64f790        known | card | show [--full|--raw|--part N] | search | unread | label
-                                              | wave-known TASKS OUT | decomp
+    rk -t ntw-1.3.0 nav card 0x64f790        known | card | show [--full|--raw|--part N] | search | tree [--depth N]
+                                              | callers | refs | unread | label | wave-known TASKS OUT | decomp
 
 Index API (T7b tree/callers/refs, T7c known guard and T7d EU5 card build on it):
 
@@ -539,6 +539,38 @@ def known_cmd(ix, pos):
     return "\n".join(f"{l}:{n}: {t[:240]}" for l, n, t in ks) or "nothing written"
 
 
+# ---- graph queries (T7b): call tree, callers, mentions over the index -------------------------------------------------
+def tree(ix, a, depth=3):
+    """Call tree below function a, one line each; a function already printed is marked (above); library not expanded."""
+    a = ix.func(a)
+    out, seen = [], set()
+
+    def walk(f, d):
+        tag = f"{'  ' * d}{f:08x} {ix.mark(f)} {ix.size.get(f, 0):5d} {ix.label(f, 56)}"
+        if f in seen:
+            out.append(tag + " (above)")
+            return
+        seen.add(f)
+        out.append(tag)
+        if d < depth and not ix.is_lib(f):
+            for c in sorted(set(ix.calls.get(f, []))):
+                walk(c, d + 1)
+    walk(a, 0)
+    return "\n".join(out)
+
+
+def callers(ix, a):
+    a = ix.func(a)
+    return "\n".join(f"{c:08x} {ix.mark(c)} {ix.size.get(c, 0):5d} {ix.label(c)}"
+                     for c in sorted(ix.callers.get(a, []))) or "none (vtable / pointer)"
+
+
+def refs(ix, a):
+    """Every mention of function a in the notes and [data] mention_files: file:line: text."""
+    a = ix.func(a)
+    return "\n".join(f"{f}:{n}: {t[:200]}" for _, f, n, t in ix.mentions().get(a, [])) or "no mentions"
+
+
 # ---- CLI -------------------------------------------------------------------------------------------------------------
 def run(t, argv):
     """Old ntw_nav argument form: [cmd, args...] -> printed text (and exit code 3 for wave-known hits)."""
@@ -559,6 +591,12 @@ def run(t, argv):
     if cmd == "wave-known":
         b = wave_known(ix, pos[0], pos[1])
         return b, (3 if b else 0)
+    if cmd == "tree":
+        return tree(ix, parse_addr(pos[0]), depth or 3), 0
+    if cmd == "callers":
+        return callers(ix, parse_addr(pos[0])), 0
+    if cmd == "refs":
+        return refs(ix, parse_addr(pos[0])), 0
     if cmd == "unread":
         return unread(ix, parse_addr(pos[0]), depth or 4, "--all" in flags), 0
     if cmd == "search":
@@ -572,11 +610,14 @@ def run(t, argv):
 
 def add_cli(sub):
     from . import target as T
-    p = sub.add_parser("nav", help="navigator: known, card, show, search, unread, label, wave-known, decomp")
+    p = sub.add_parser("nav", help="navigator: known, card, show, search, tree, callers, refs, unread, label, "
+                                   "wave-known, decomp")
     s = p.add_subparsers(dest="cmd", required=True)
     helps = {"known": "lines already written about addresses or words", "card": "one card per function",
              "show": "decompiled C with callees labelled (--full, --raw, --part N)", "search": "regex over labels, "
-             "names and decompiled C", "unread": "unread functions in a call tree (--depth N, --all)",
+             "names and decompiled C", "tree": "call tree below a function (--depth N)",
+             "callers": "who calls a function (labelled)", "refs": "every mention of a function in the notes",
+             "unread": "unread functions in a call tree (--depth N, --all)",
              "label": "add or replace a curated label (ADDR TEXT)", "wave-known": "scout wave guard (TASKS OUT)",
              "decomp": "decompile missing functions in one Ghidra batch"}
     for name, h in helps.items():
