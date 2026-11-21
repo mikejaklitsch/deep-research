@@ -3,10 +3,12 @@
     rk -t ntw-1.3.0 stats covreport COV LAB [--from HH:MM:SS] [--to HH:MM:SS]
     rk -t ntw-1.3.0 stats haiku [--since-run N]
     rk -t ntw-1.3.0 stats covphase COV [--start HH:MM:SS] [--order HH:MM:SS] [--end HH:MM:SS]
+    rk -t ntw-1.3.0 stats covtargets RUNS [N]
 
 COV is a coverage lab file (runs/cov*_cov.txt), LAB its lab log (runs/cov*.out). Functions and known sources come
 from the target file ([data] functions, notes, mention_files; [ghidra] out). The covreport file goes to the
-target's work dir (work/<target>/coverage/), never into the bridge. covtargets is not ported (see PLAN T10b-5).
+target's work dir (work/<target>/coverage/), never into the bridge. covtargets reads RUNS/cov{1,2,3}_cov.txt and
+RUNS/cov{1,2,3}.out; its marks and labels come from the target's navigator (rekit.nav.Index).
 """
 import ast
 import collections
@@ -228,6 +230,48 @@ def covphase(ix, known, cov_text, start, order, end):
     return out
 
 
+def covtargets(ix, labs, top=35):
+    """Old covtargets.main on file contents. labs: [(tag, cov_text, lab_text)] in order. Returns the printed lines:
+    the top rows, then the candidate count."""
+    battle, pre, nwin = defaultdict(int), set(), defaultdict(int)
+    for _, cov_text, lab_text in labs:
+        t0 = secs(LAB_BATCH.search(lab_text).group(1))
+        wt, hits = {}, defaultdict(set)
+        for line in cov_text.splitlines():
+            q = line.split()
+            if not q:
+                continue
+            if q[0] == "W":
+                wt[int(q[1])] = secs(q[2])
+            elif q[0] == "H":
+                hits[int(q[2], 16)].add(int(q[1]))
+        for f, ws in hits.items():
+            b = [w for w in ws if wt[w] >= t0]
+            if b:
+                battle[f] += 1
+                nwin[f] += len(b)
+            if len(b) < len(ws):
+                pre.add(f)
+    rows = []
+    for f in battle:
+        m = ix.mark(f)
+        if m not in ("U", "D") or ix.size.get(f, 0) < 150:
+            continue
+        kc = [c for c in ix.callers.get(f, []) if ix.mark(c) == "K"]
+        if not kc:
+            continue
+        only = f not in pre
+        score = len(kc) * (2 if only else 1) * min(ix.size[f], 3000) ** 0.5
+        rows.append((score, f, m, ix.size[f], only, battle[f], nwin[f], kc))
+    rows.sort(reverse=True)
+    out = []
+    for _, f, m, sz, only, nl, nw, kc in rows[:top]:
+        out.append(f"{f:08x} {m} {sz:5d} {'BATTLE-ONLY' if only else 'also-load  '} labs={nl} win={nw:3d} known callers: " +
+                   "; ".join(f"{c:x} {ix.label(c, 34)}" for c in kc[:2]))
+    out.append(f"{len(rows)} candidates")
+    return out
+
+
 def cmd_covreport(a):
     t = T.load(a.target)
     ix = index(t)
@@ -265,8 +309,21 @@ def cmd_covphase(a):
         print(line)
 
 
+def cmd_covtargets(a):
+    t = T.load(a.target)
+    ix = index(t)
+    labs = []
+    for tag in ("cov1", "cov2", "cov3"):
+        with open(os.path.join(a.runs, f"{tag}_cov.txt")) as fh:
+            cov_text = fh.read()
+        with open(os.path.join(a.runs, f"{tag}.out")) as fh:
+            labs.append((tag, cov_text, fh.read()))
+    for line in covtargets(ix, labs, a.n):
+        print(line)
+
+
 def add_cli(sub):
-    p = sub.add_parser("stats", help="stats and coverage reports: covreport, haiku, covphase")
+    p = sub.add_parser("stats", help="stats and coverage reports: covreport, haiku, covphase, covtargets")
     s = p.add_subparsers(dest="cmd", required=True)
     c = s.add_parser("covreport", help="which functions ran in a lab's span, and which our notes never mention")
     c.add_argument("cov")
@@ -283,3 +340,7 @@ def add_cli(sub):
     v.add_argument("--order", default="14:21:19", help="withdraw order")
     v.add_argument("--end", default="14:22:24")
     v.set_defaults(func=cmd_covphase)
+    k = s.add_parser("covtargets", help="unread functions that ran in the cov1-3 battles, ranked by known callers")
+    k.add_argument("runs", help="runs dir holding cov1-3_cov.txt and cov1-3.out")
+    k.add_argument("n", type=int, nargs="?", default=35)
+    k.set_defaults(func=cmd_covtargets)
