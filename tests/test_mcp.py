@@ -1,0 +1,91 @@
+"""T13: mcp/server.py through a real MCP stdio client. Ghidra tools run only when RK_SKIP_GHIDRA is not set."""
+import asyncio, os, sys
+from pathlib import Path
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+ROOT = Path(__file__).resolve().parent.parent
+SERVER = ROOT / "mcp" / "server.py"
+TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "dis_around", "dis_span", "dis_before",
+         "decompile", "xrefs"}
+
+
+async def _with_server(fn):
+    params = StdioServerParameters(command=sys.executable, args=[str(SERVER)], cwd=str(ROOT))
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            return await fn(session)
+
+
+async def _call(s, name, **args):
+    res = await s.call_tool(name, args)
+    text = "".join(c.text for c in res.content if c.type == "text")
+    assert not res.isError, f"{name} {args}: protocol error: {text}"
+    return text
+
+
+def _run(fn):
+    return asyncio.run(_with_server(fn))
+
+
+def test_mcp_tools_listed():
+    async def go(s):
+        names = {t.name for t in (await s.list_tools()).tools}
+        assert names == TOOLS, f"tool set differs: {sorted(names ^ TOOLS)}"
+        assert "eu5-1.4.9" in await _call(s, "targets")
+    _run(go)
+
+
+def test_mcp_errors_are_text():
+    async def go(s):
+        out = await _call(s, "func_of", target="no-such-target", addr="0x1000")
+        assert out.startswith("error:"), out
+        out = await _call(s, "read", target="eu5-1.4.9", addr="0x1", n=4)
+        assert out.startswith("error:"), out          # outside the image
+    _run(go)
+
+
+def test_mcp_pe_eu5():
+    async def go(s):
+        t = "eu5-1.4.9"
+        assert "bits 64" in await _call(s, "pe_info", target=t)
+        assert await _call(s, "find", target=t, text="GameStateTick.ForceSerial") == "0x14c8a1e94"
+        assert (await _call(s, "func_of", target=t, addr="0x14c8a1e94")).startswith("0x14c8a1e94 0x")
+        assert "GameStateTick.ForceSerial" in await _call(s, "cstr", target=t, addr="0x14c8a1e94")
+        assert await _call(s, "read", target=t, addr="0x14c8a1e94", n=4) != ""
+        hits = await _call(s, "ptrs_to", target=t, addr="0x14c8a1e94", limit=5)
+        assert hits.startswith("0x14c8a1e94"), hits
+        dis = await _call(s, "dis_around", target=t, addr="0x14c89d68a", before=8, count=4)
+        assert "=> 0x14c89d68a" in dis, dis
+        assert await _call(s, "find", target=t, text="no such string here") == "no matches"
+    _run(go)
+
+
+def test_mcp_disasm_ntw():
+    async def go(s):
+        t = "ntw-1.3.0"
+        span = await _call(s, "dis_span", target=t, start="0x401710", end="0x401730")
+        assert span.splitlines()[0].startswith("   0x401710"), span
+        before = await _call(s, "dis_before", target=t, addr="0x401730", n=3)
+        assert before.splitlines()[-1].startswith("=> 0x401730"), before
+        around = await _call(s, "dis_around", target=t, addr="0x7ee750", before=6, count=10)
+        assert "=> 0x7ee750" in around, around
+        assert (await _call(s, "ptrs_to", target=t, addr="0x7ee750", limit=3)).startswith("0x7ee750")
+    _run(go)
+
+
+def test_mcp_ghidra_ntw():
+    if os.environ.get("RK_SKIP_GHIDRA"):
+        print("skipped (RK_SKIP_GHIDRA)")
+        return
+
+    async def go(s):
+        t = "ntw-1.3.0"
+        dec = await _call(s, "decompile", target=t, addrs=["0x7ee750"])
+        assert dec.startswith("== 0x7ee750"), dec[:200]
+        assert "no function" not in dec, dec[:200]
+        assert len(dec) > 100, dec[:200]
+        xr = await _call(s, "xrefs", target=t, addrs=["0x7ee750"])
+        assert "0x7ee750 <-" in xr or xr == "no references", xr
+    _run(go)
