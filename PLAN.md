@@ -22,6 +22,8 @@ GHIDRA_HEADLESS_MAXMEM), so old sessions ran with a 2G heap. T2 goldens partly c
   (starting with `git diff --stat tests/`) and commits per task.
 - A task is done when `tests/run.py` passes when the lead runs it, not when the agent says so.
 - No em dashes in docs or comments.
+- Never `rm -rf` or any recursive delete, including scratch and temp directories. Move unwanted files or folders
+  into a `mktemp -d /tmp/rk-retired.XXXX` folder, or use a fresh `mktemp -d` per run. Every brief repeats this rule.
 
 ## Boundary
 
