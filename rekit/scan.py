@@ -1,0 +1,351 @@
+"""Scanners over code bytes, x86 and x64: references, callers, pointers, operand search, offset scans.
+
+    refs(pe, [0x14fc20300])            # x64: RIP disp32 sites; x86: imm32 / disp32 sites -> [Ref]
+    string_refs(pe, "battle_script")   # [(string VA, [Ref])]
+    callers(pe, [0x7ee750])            # E8 calls and E9 jumps -> [Ref] (kind "call" / "jmp")
+    pointer_refs(pe, 0x8ba630)         # aligned pointers outside code, with the run of code pointers they sit in
+    operand_search(pe, value=0x280cc)  # instructions whose operands show the value (byte prefilter, local decode)
+    operand_search(pe, regex=r"...", opcodes=[0x80, 0x83])
+    offset_scan(pe, 0x3a4, writes_only=True)
+
+Byte prefilters run on numpy views of the code sections; candidates are then decoded locally. A hit is kept only when
+its instruction lies on the linear decode boundary (see containing()), so misaligned decodes inside other
+instructions are not reported. One fixed window is not enough: runs of equal-length instructions (for example ten
+10-byte 'mov dword ptr [ebx + N], imm32' in a row) keep a misaligned decode out of phase, and several windows agree on
+the wrong phase, so the decode starts at the nearest function (or .pdata chunk) start whenever one is known. Every address is a VA at the preferred image base.
+"""
+import bisect
+import re
+import struct
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import disasm as D
+
+DECODE_BACK = 64          # bytes decoded before a candidate when its function entry is unknown or far
+ENTRY_MAX = 0x2000        # decode from the function entry when it is at most this far back
+RIP_EXTRAS = (4, 5, 6, 8)  # bytes from the disp32 field to the next instruction: no imm, imm8, imm16, imm32
+WRITE_MNEMONICS = ("mov", "inc", "dec", "add", "sub", "or", "and", "set", "xor", "adc", "sbb", "neg", "not", "shl",
+                   "shr", "sar", "rol", "ror", "xchg", "bts", "btr", "btc", "cmpxchg", "fst", "fist")
+CHUNK = 1 << 24
+
+
+@dataclass(frozen=True)
+class Ref:
+    target: int
+    site: int         # instruction byte the reference was found at (the disp/imm field, or the E8/E9 opcode)
+    kind: str         # "rip+N" (x64, N bytes from the field to the next instruction), "abs" (x86), "call", "jmp"
+    func: int = None  # containing function entry, when known
+
+
+# ---- byte scans ----------------------------------------------------------------------------------------------------
+def _code(pe, sections=None):
+    return sections or pe.code_sections()
+
+
+def rel32(pe, targets, extras=(4,), sections=None):
+    """Every position p in code where p + extra + s32(p) is one of targets. -> [(field VA, target, extra)]"""
+    tg = np.array(sorted(set(targets)), dtype=np.int64)
+    out = []
+    for s in _code(pe, sections):
+        va0 = pe.base + s.rva
+        n = s.raw_size - 4
+        for k in range(4):                               # four aligned int32 views cover every byte position
+            cnt = (s.raw_size - k) // 4
+            d = np.frombuffer(pe.data, dtype="<i4", count=cnt, offset=s.raw_off + k)
+            for c in range(0, cnt, CHUNK):
+                pos = va0 + k + 4 * np.arange(c, min(c + CHUNK, cnt), dtype=np.int64)
+                v = d[c:c + CHUNK].astype(np.int64) + pos
+                for e in extras:
+                    m = np.isin(v + e, tg)
+                    for i in np.nonzero(m)[0]:
+                        if pos[i] - va0 < n:
+                            out.append((int(pos[i]), int(v[i] + e), e))
+    out.sort()
+    return out
+
+
+def abs32(pe, targets, sections=None):
+    """Every position in code holding one of targets as a 4-byte value. -> [(VA, target)]"""
+    out = []
+    for t in sorted(set(targets)):
+        out += [(va, t) for va in pe.find(struct.pack("<I", t & 0xffffffff), _code(pe, sections))]
+    out.sort()
+    return out
+
+
+def _with_func(pe, refs):
+    return [Ref(r.target, r.site, r.kind, pe.func_of(r.site)) for r in refs]
+
+
+def refs(pe, targets):
+    """Data and string references from code: RIP-relative disp32 on x64, absolute imm32 or disp32 on x86."""
+    if pe.bits == 64:
+        hits = [Ref(t, s, f"rip+{e}") for s, t, e in rel32(pe, targets, RIP_EXTRAS)]
+    else:
+        hits = [Ref(t, s, "abs") for s, t in abs32(pe, targets)]
+    return _with_func(pe, hits)
+
+
+def string_refs(pe, s):
+    """[(VA of the C string s, [Ref])] for every whole NUL-terminated copy of s."""
+    return [(va, refs(pe, [va])) for va in pe.find_cstr(s)]
+
+
+def callers(pe, targets, jumps=True):
+    """Direct E8 rel32 calls (and E9 rel32 jumps) to targets, from every code section."""
+    out = []
+    for f, t, _ in rel32(pe, targets, (4,)):
+        op = pe.data[pe.va2off(f) - 1]
+        if op == 0xE8 or (jumps and op == 0xE9):
+            out.append(Ref(t, f - 1, "call" if op == 0xE8 else "jmp"))
+    return _with_func(pe, out)
+
+
+def caller_context(pe, site, n=3):
+    """The n instructions before a call site (disasm.before, without the call itself)."""
+    return D.before(pe, site, n=n + 1)[:-1]
+
+
+def pointer_refs(pe, value):
+    """Aligned pointer-size slots outside code holding value. -> [(slot VA, run start)]: the run start is the first
+    slot of the unbroken run of pointers into the main code section that holds it (the likely vtable)."""
+    t = pe.text()
+    lo, hi = pe.base + t.rva, pe.base + t.rva + t.vsize
+    ps = pe.ptr_size
+    out = []
+    for s in [x for x in pe.sections if x is not t]:
+        start = pe.base + s.rva
+        for va in pe.ptrs_to(value, [s]):
+            if (va - start) % ps:
+                continue
+            j = va
+            while j - ps >= start and lo <= pe.ptr(j - ps) < hi:
+                j -= ps
+            out.append((va, j))
+    return out
+
+
+# ---- local decode --------------------------------------------------------------------------------------------------
+def _lite(pe, va, n):
+    """(address, size, mnemonic, op_str) decoded linearly from va over n bytes (no notes: fast)."""
+    return D.cs(pe.bits).disasm_lite(pe.read(va, n), va)
+
+
+def _cover(pe, s, p):
+    """The instruction covering byte p in a linear decode from s (undecodable bytes skipped, as skipdata does)."""
+    while s <= p:
+        nxt = s + 1
+        for ins in _lite(pe, s, p - s + 16):
+            if ins[0] <= p < ins[0] + ins[1]:
+                return ins
+            if ins[0] > p:
+                return None
+            nxt = ins[0] + ins[1] + 1
+        s = nxt
+    return None
+
+
+_FUNC_DECODE = {}
+
+
+def _from_entry(pe, f, p):
+    """Instructions decoded from function entry f up to at least p, cached per function and extended on demand."""
+    key = (pe.path, f)
+    ins, starts, end = _FUNC_DECODE.get(key, ([], [], f))
+    while end <= p:
+        n = 0
+        for i in _lite(pe, end, max(p - end + 16, 256)):
+            ins.append(i)
+            starts.append(i[0])
+            end = i[0] + i[1]
+            n += 1
+        if not n:
+            end += 1                        # skip an undecodable byte
+    if len(_FUNC_DECODE) > 4096:
+        _FUNC_DECODE.clear()
+    _FUNC_DECODE[key] = (ins, starts, end)
+    return ins, starts
+
+
+_ANCHORS = {}
+
+
+def _anchor(pe, p):
+    """The nearest known instruction boundary at or before p: the start of the function (x86 export) or .pdata
+    chunk (x64) that precedes it. pe.functions() is turned into one sorted array per image, so this is a fast
+    lookup; pe.func_of is not needed here because any chunk start is a valid place to start decoding."""
+    a = _ANCHORS.get(pe.path)
+    if a is None:
+        a = _ANCHORS[pe.path] = np.array([b for b, _ in pe.functions()], dtype=np.int64)
+    k = int(np.searchsorted(a, p, side="right")) - 1
+    return int(a[k]) if k >= 0 else None
+
+
+def containing(pe, p):
+    """(address, size, mnemonic, op_str) of the instruction that covers byte p, or None. Decodes linearly from the
+    nearest function or chunk start when it is within ENTRY_MAX (cached per start), else from DECODE_BACK bytes back."""
+    f = _anchor(pe, p)
+    if f is None or p - f > ENTRY_MAX:
+        return _cover(pe, p - DECODE_BACK, p)
+    ins, starts = _from_entry(pe, f, p)
+    k = bisect.bisect_right(starts, p) - 1
+    return ins[k] if k >= 0 and p < ins[k][0] + ins[k][1] else None
+
+
+def _found(pe, cands, keep):
+    """Decode the instruction covering each candidate byte; keep(ins) filters. -> sorted unique [Line]"""
+    seen = {}
+    for p in cands:
+        ins = containing(pe, p)
+        if ins and ins[0] not in seen and keep(ins):
+            seen[ins[0]] = D.decode_at(pe, ins[0])
+    return [seen[a] for a in sorted(seen)]
+
+
+def _byte_hits(pe, pattern):
+    return pe.find(pattern, pe.code_sections())
+
+
+def operand_search(pe, value=None, regex=None, opcodes=None):
+    """Instructions whose 'mnemonic op_str' matches. By value: prefilter on the value's 4-byte (and on x64 8-byte)
+    encoding, keep instructions that show the value as an operand number. By regex: prefilter on each opcode byte in
+    opcodes, decode at that byte (and one or two prefix bytes before it), keep instructions on the decode boundary."""
+    if value is not None:
+        tok = re.compile(rf"(?<![0-9a-fx])0x{value:x}(?![0-9a-f])")
+        cands = _byte_hits(pe, struct.pack("<I", value & 0xffffffff))
+        if pe.bits == 64 and value > 0xffffffff:
+            cands += _byte_hits(pe, struct.pack("<Q", value))
+        return _found(pe, cands, lambda i: tok.search(i[3]) is not None)
+    rx = re.compile(regex)
+    out = {}
+    for op in opcodes:
+        for p in _byte_hits(pe, bytes([op])):
+            for start in (p, p - 1, p - 2):
+                for ins in _lite(pe, start, 16):
+                    if ins[0] not in out and rx.search(f"{ins[2]} {ins[3]}"):
+                        c = containing(pe, ins[0])
+                        if c and c[0] == ins[0]:
+                            out[ins[0]] = D.decode_at(pe, ins[0])
+                    break
+                if p - start < 2 and not _is_prefix(pe, start - 1):
+                    break
+    return [out[a] for a in sorted(out)]
+
+
+def _is_prefix(pe, va):
+    b = pe.read(va, 1)[0]
+    return b in (0x66, 0x67, 0xF2, 0xF3, 0x2E, 0x3E, 0x26, 0x64, 0x65, 0x36, 0xF0) or (pe.bits == 64 and 0x40 <= b <= 0x4F)
+
+
+def offset_scan(pe, off, writes_only=True):
+    """Instructions using [reg + off] (reg-based memory operand with displacement off). writes_only keeps those whose
+    first operand is that memory operand and whose mnemonic writes it (WRITE_MNEMONICS)."""
+    mem = re.compile(rf"\[[a-z][^\]]*\+ 0x{off:x}\]")
+    pat = struct.pack("<I", off) if off >= 0x80 else bytes([off])
+
+    def keep(ins):
+        ops = ins[3].split(", ")
+        if not mem.search(ins[3]):
+            return False
+        return not writes_only or (ins[2].startswith(WRITE_MNEMONICS) and mem.search(ops[0]) is not None)
+    return _found(pe, _byte_hits(pe, pat), keep)
+
+
+# ---- CLI -----------------------------------------------------------------------------------------------------------
+def add_cli(sub):
+    """rk scan refs X... | callers ADDR... [-c N] [--no-jmp] | ptrs ADDR... | ops VALUE | grep RX OPCODE... |
+    offset OFF [--any] | anyrefs ADDR..."""
+    from .cli import hexaddr, fmt
+    from . import target as T
+    from .pe import for_target
+
+    def pe_of(a):
+        return for_target(T.load(a.target))
+
+    def fn(f):
+        return fmt(f) if f is not None else "none"
+
+    def line(l):
+        return f"{fmt(l.address)}  {l.mnemonic} {l.op_str}".rstrip()
+
+    p = sub.add_parser("scan", help="references, callers, pointers, operand and offset scans").add_subparsers(
+        dest="cmd", required=True)
+
+    def refs_cmd(a):
+        pe = pe_of(a)
+        for x in a.items:
+            if re.fullmatch(r"0x[0-9a-fA-F]+", x):
+                groups = [(hexaddr(x), refs(pe, [hexaddr(x)]))]
+            else:
+                groups = string_refs(pe, x)
+                if not groups:
+                    print(f"{x!r} not found", flush=True)
+            for va, rs in groups:
+                label = fmt(va) if x.startswith("0x") else f"{fmt(va)} {x!r}"
+                for r in rs:
+                    print(f"{label} site {fmt(r.site)} {r.kind} func {fn(r.func)}")
+    c = p.add_parser("refs", help="code references to addresses (0x...) or C strings (xref, strrefs)")
+    c.add_argument("items", nargs="+")
+    c.set_defaults(func=refs_cmd)
+
+    def callers_cmd(a):
+        pe = pe_of(a)
+        for r in callers(pe, [hexaddr(x) for x in a.addrs], jumps=not a.no_jmp):
+            ctx = ""
+            if a.c:
+                ctx = "  " + "; ".join(f"{l.mnemonic} {l.op_str}".rstrip() for l in caller_context(pe, r.site, a.c))
+            print(f"{fmt(r.target)} {r.kind} {fmt(r.site)} func {fn(r.func)}{ctx}")
+    c = p.add_parser("callers", help="E8 calls and E9 jumps to each address (callers, callers_ctx)")
+    c.add_argument("addrs", nargs="+")
+    c.add_argument("-c", type=int, default=0, help="instructions of context before each call")
+    c.add_argument("--no-jmp", action="store_true")
+    c.set_defaults(func=callers_cmd)
+
+    def ptrs_cmd(a):
+        pe = pe_of(a)
+        for x in a.addrs:
+            for va, run in pointer_refs(pe, hexaddr(x)):
+                print(f"{fmt(hexaddr(x))} at {fmt(va)} run {fmt(run)} slot +0x{va - run:x}")
+    c = p.add_parser("ptrs", help="aligned pointers to each address outside code, with vtable run and slot (ptrrefs)")
+    c.add_argument("addrs", nargs="+")
+    c.set_defaults(func=ptrs_cmd)
+
+    def ops_cmd(a):
+        pe = pe_of(a)
+        for x in a.values:
+            for l in operand_search(pe, value=hexaddr(x)):
+                print(line(l))
+    c = p.add_parser("ops", help="instructions with each value as an operand (opsearch)")
+    c.add_argument("values", nargs="+")
+    c.set_defaults(func=ops_cmd)
+
+    def grep_cmd(a):
+        for l in operand_search(pe_of(a), regex=a.regex, opcodes=[int(x, 16) for x in a.opcodes]):
+            print(line(l))
+    c = p.add_parser("grep", help="instructions matching a regex on 'mnemonic op_str', by opcode bytes (bytescan)")
+    c.add_argument("regex")
+    c.add_argument("opcodes", nargs="+", help="hex opcode bytes the instruction starts with")
+    c.set_defaults(func=grep_cmd)
+
+    def offset_cmd(a):
+        pe = pe_of(a)
+        for l in offset_scan(pe, hexaddr(a.off), writes_only=not a.any):
+            print(f"{line(l)}  func {fn(pe.func_of(l.address))}")
+    c = p.add_parser("offset", help="[reg+OFF] writes, or any use with --any (offscan, disp_scan)")
+    c.add_argument("off")
+    c.add_argument("--any", action="store_true")
+    c.set_defaults(func=offset_cmd)
+
+    def anyrefs_cmd(a):
+        pe = pe_of(a)
+        for x in a.addrs:
+            t = hexaddr(x)
+            for r in callers(pe, [t]) + refs(pe, [t]):
+                print(f"{fmt(t)} {r.kind} {fmt(r.site)} func {fn(r.func)}")
+            for va in pe.ptrs_to(t):
+                print(f"{fmt(t)} ptr {fmt(va)} {pe.section_of(va).name}")
+    c = p.add_parser("anyrefs", help="calls, jumps, code references and stored pointers (any_refs)")
+    c.add_argument("addrs", nargs="+")
+    c.set_defaults(func=anyrefs_cmd)
