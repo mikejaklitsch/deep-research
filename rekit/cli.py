@@ -14,8 +14,8 @@ import sys
 from . import target as T
 
 MODULES = ["pe", "disasm", "ghidra", "scan", "symbols", "annotate", "emu", "typed", "rtti", "match", "nav",
-           "judge.retwidth", "judge.core", "judge.rec",
-           "frida"]
+           "judge.retwidth", "judge.core", "judge.rec", "judge.replay",
+           "frida", "waves"]
 
 
 def hexaddr(s):
