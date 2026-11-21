@@ -5,19 +5,19 @@ Frida runs under Windows Python (`C:\Python312\python.exe`, frida 17). Read `bes
 ## Run
 
 ```
-/mnt/c/Python312/python.exe run_hook.py 'C:\Users\...\Temp\mnt_cap\cap.jsonl' --no-capture    # background
-echo 'load C:\...\mnt_cap\p_gate.js|C:\...\mnt_cap\gate.jsonl' > /mnt/c/.../mnt_cap/cap.jsonl.cmd
+rk -t eu5-1.4.9 frida run --out gate.jsonl p_gate.js    # attach once, load the probe, print the control folder
 pdx-game run-to +1m
-echo unload > .../cap.jsonl.cmd        # or: stop (flush, detach, exit)
+rk -t eu5-1.4.9 frida unload           # or: rk -t eu5-1.4.9 frida stop (unload, detach, exit)
 ```
 
-- One attach per game session. Load and unload probes through the command file.
-- `load <probe.js>|<out.jsonl>|<handler.py>` (SUL `tools/ai_build_sim/hook/run_hook.py`): a payload `{freeze: row}`
+- One attach per game session. Load more probes into it with the runner's `load` command (`Handle.load` in
+  `rekit.frida`); unload them with `rk -t TARGET frida unload [--id ID]`; `rk -t TARGET frida status` shows the session.
+- `load` with a handler (`Handle.load(js, out, handler=PY)`, protocol in `rekit/frida/runner.py`): a payload `{freeze: row}`
   goes to `handler.handle(row)` while the probe's thread waits; then the runner posts `go<tid>`. A payload
   `{check: {seq, ...}}` completes that row. Used by the snapshot probe (`live-replay-judge.md`).
 - Put probe scripts and output in a scratch folder (`%TEMP%\mnt_cap`). Probes send `{rows: [...]}`; the runner writes
   one JSON line per `send()`.
-- Before a hook goes on a new site, disassemble it live (`templates/live_disasm.js`) or with `disasm.py`.
+- Before a hook goes on a new site, disassemble it live (`templates/live_disasm.js`) or with `rk dis around ADDR`.
 
 ## Write a probe
 
@@ -52,5 +52,6 @@ argument slot (onEnter, through `rsp`), reads it in onLeave and frees it. The br
 
 - Call counts and threads: `templates/probe_count_calls.js`, `bench/counter.js`.
 - Engine time of a call: `bench/timer.js` (QueryPerformanceCounter at entry and exit). SUL `tools/frida_bench/README.md`
-  has the method: run time = command time - description pass - an empty command.
+  (no rk command yet for the timing probes; `rk bench gen`, `rk bench report`, `rk bench prof` cover the harness and
+  reports) has the method: run time = command time - description pass - an empty command.
 - Profiler rows and Frida times differ: Frida-timed run time was 1.6 to 10 times below the profiler for 21 systems.

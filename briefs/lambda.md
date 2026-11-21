@@ -1,5 +1,5 @@
 # Brief: translate one EU5 converter lambda into a Python kernel, judged by live replay
-Task line gives ADDR (hex, no 0x, e.g. 148227680). Work in ~/tools/eu5re. The replay tool is the only judge:
+Task line gives ADDR (hex, no 0x, e.g. 148227680). Work in the folder that holds kernels/ and translate/. The judge (`rk -t eu5-1.4.9 judge run`) is the only judge:
 do not argue with it, change the code.
 
 ## Look (nothing else)
@@ -41,12 +41,12 @@ def run(x, a):
   `from_1e5(v)` (1e5 value to 2^30), `mul_1e5(a, b)`, `mul_fx(a, b)`, `div_fx(a, b)`, `to_1e5(v)`. `FX` = 1.0.
 
 ## Test (repeat up to 8 times)
-`cmd.exe /c "C:\Python312\python.exe $(wslpath -w win/replay.py) C:\Users\Mjaklitsch\AppData\Local\Temp\mnt_cap\cases\ADDR.jsonl $(wslpath -w kernels) C:\Users\Mjaklitsch\AppData\Local\Temp\mnt_cap\k_ADDR.json --only ADDR" 2>&1 | tail -3`
+`rk -t eu5-1.4.9 judge run --kernels kernels --json k_ADDR.json ADDR 2>&1 | tail -3`
 The cases are frozen game snapshots: no game is needed. Prints `ADDR PASS n/n` or `ADDR FAIL m/n ... err ...`.
 `missing_input ADDR` = your kernel read memory the real code never read: a wrong offset or base. Fix it.
 `WEAK constant p[i]` after PASS = that p had one value in every case, so the cases cannot prove the branch logic
 for it. Keep the literal translation of every branch anyway and name the WEAK p in your report. On FAIL read the fails:
-`python3 -c "import json;print(json.load(open('/mnt/c/Users/Mjaklitsch/AppData/Local/Temp/mnt_cap/k_ADDR.json'))[next(iter(json.load(open('/mnt/c/Users/Mjaklitsch/AppData/Local/Temp/mnt_cap/k_ADDR.json'))))])"`
+`python3 -c "import json;print(json.load(open('k_ADDR.json')))"`
 `want` = the real p values (only the ones the kind uses), `got` = yours. Compare by hand, fix, rerun.
 
 ## Report

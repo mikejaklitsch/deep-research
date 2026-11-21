@@ -1,6 +1,6 @@
 ---
 name: haiku-translator
-description: Haiku worker that translates one eu5.exe converter lambda into one Python kernel and iterates until win/replay.py passes. Writes only the two files its brief names.
+description: Haiku worker that translates one eu5.exe converter lambda into one Python kernel and iterates until `rk judge run` passes. Writes only the two files its brief names.
 model: claude-haiku-5-5
 tools: Read, Bash, Write, Edit, Glob, Grep
 ---

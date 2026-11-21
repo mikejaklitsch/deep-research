@@ -26,9 +26,9 @@ Build: `~/tools/zig-linux-x86_64-0.13.0/zig cc -target x86-windows-gnu -shared -
 - `hooks_cov.c`: an int3 on each listed function entry. A vectored exception handler restores the byte, records the hit
   and resumes. Every 5 s a writer starts a new window and re-arms. Output `ai_cov.txt`. Function list from
   `ExportFunctions.java`.
-- `hooks_rec.c`: records calls of listed functions (spec from `tools/rec_spec.py`): inputs at entry, outputs at exit,
+- `hooks_rec.c`: records calls of listed functions (spec from `rk -t ntw-1.3.0 rec spec ADDR...`): inputs at entry, outputs at exit,
   a basic block mask, callee calls and memory ranges. Replays of these records judge translated kernels
-  (`tools/kloop.py`). Block starts from `BlockStarts.java`.
+  (`rk kloop`, `rk replay`). Block starts from `BlockStarts.java`.
 
 ## Rules
 

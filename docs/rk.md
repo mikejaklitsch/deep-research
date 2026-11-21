@@ -188,6 +188,10 @@ rk sentinel FN REC                          # blocks that no recorded case of a 
 
 ```
 rk eu5 card ADDR...                         # EU5 lambda card: kind, captured p values, labelled callees, decompile body
+rk eu5 defines [GREP]                       # define values as 'VA<TAB>NS.NAME', names containing GREP
+rk eu5 modifier KEY                         # modifier id global by address (0x...) or by name substring
+rk eu5 define-value NS NAME                 # where a define's value lives: globals with refs and functions, vtable slots
+rk eu5 hidden-defines                       # defines the engine registers that no vanilla defines file declares
 ```
 
 ### stats
@@ -244,6 +248,28 @@ rk kfeed [OPTIONS]                          # grow the kernel queue from queued 
 ```
 
 Run `rk kloop -h` or `rk kfeed -h` for the options.
+
+### typed-build
+
+```
+rk typed-build build --out OUT [--fields FIELDS] [--decomp DECOMP] [--addrs ADDRS]   # merge fields, vtables, sigs, then typed decompile into OUT/out_typed
+rk typed-build loop --out OUT [--fields FIELDS] [--decomp DECOMP] [--rounds ROUNDS] [--name NAME]   # rounds of type prop (+ fieldfn naming wave) and rebuild
+```
+
+### scout
+
+```
+rk scout save [--out OUT] TAG               # reply lines on stdin: append to scouts_wide.md and label (--out: lines only)
+rk scout labels FILE...                     # label reply files (a deep/ file: first line only, tag deep)
+```
+
+## Known guard hook
+
+`rekit/known_hook.py` is a PreToolUse hook. When a tool call names a function address of a target, it adds what is already written about that address to the context, once per address per session. It never blocks. Run it from the Deep Research root:
+
+```
+python -m rekit.known_hook                  # reads the hook JSON on stdin; use the rekit venv python
+```
 
 ## Common flows
 

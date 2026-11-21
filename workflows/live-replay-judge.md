@@ -1,10 +1,10 @@
 # Live replay judge (EU5)
 
-`emu.py` runs pure functions only. Most engine code reads game state: pointers, heap objects, TLS. This kit runs that
+`rk emu call` (Image backend) runs pure functions only. Most engine code reads game state: pointers, heap objects, TLS. This kit runs that
 code in unicorn over the memory of the running eu5.exe. It judges Python kernels that agents write from the
 decompile: the real function and the kernel run on the same memory, and their results must match bit for bit.
 
-The kit is the EU5 port of the NTW kernel loop (`~/ntw-ai-bridge/tools/kloop.py`, `re/briefs/translate.md`). NTW
+The kit is the EU5 port of the NTW kernel loop (`rk kloop`, `re/briefs/translate.md`). NTW
 replays recorded callee results. Here the callees run for real on game memory, so they need no recording.
 
 First target: the AI converter lambdas (called at 0x147f9c801). Each lambda builds a curve (kind, p0..p4, 2^30 fixed
@@ -12,32 +12,33 @@ point) and passes it to the converter builder `FUN_141b82b60`.
 
 ## Files
 
-All in `~/tools/eu5re` (copies in `tools/eu5re/`). Edit the source, not the copy.
+rekit holds the kit (`rekit/emu/`, `rekit/judge/`, `rekit/frida/`); `targets/eu5-1.4.9.toml` names the case, kernel and
+label folders. The two files with no rk command yet stay in `~/tools/eu5re/win/`.
 
 | File | What it does |
 |---|---|
-| `win/live_emu.py` | `Live()` attaches to eu5.exe; `Frozen` serves the pages of a snapshot; `ctx()` gives a fresh emulator |
-| `win/snap_handler.py` | Runner handler: runs the real lambda on the frozen game and saves every page it read |
-| `win/replay.py` | The judge. Runs the real lambda per case, then the kernel, and compares |
-| `%TEMP%\mnt_cap\p_lsnap.js` | Snapshot capture probe (copy: `tools/eu5re/probes/`) |
-| `%TEMP%\mnt_cap\p_lcase.js` | Older live-case probe (copy: `tools/eu5re/probes/`). Use snapshots instead |
+| `win/live_emu.py` (no rk command yet) | `Live()` attaches to eu5.exe; `Frozen` (also `rekit.emu.Frozen`) serves the pages of a snapshot; `ctx()` gives a fresh emulator |
+| `win/snap_handler.py` (no rk command yet) | Runner handler: runs the real lambda on the frozen game and saves every page it read |
+| `rk -t eu5-1.4.9 judge run ADDR` | The judge (`rekit/judge/`). Runs the real lambda per case, then the kernel, and compares |
+| `%TEMP%\mnt_cap\p_lsnap.js` | Snapshot capture probe (copy: `targets/eu5-1.4.9/probes/`) |
+| `%TEMP%\mnt_cap\p_lcase.js` | Older live-case probe (copy: `targets/eu5-1.4.9/probes/`). Use snapshots instead |
 | `%TEMP%\mnt_cap\cases\` | One case file per lambda (`<addr>.jsonl`), and `index.json` (kind and p per case) |
-| `card.py ADDR` | Compact card for one lambda, about 1k tokens |
+| `rk -t eu5-1.4.9 eu5 card ADDR` | Compact card for one lambda, about 1k tokens |
 | `labels.tsv` | One line per known callee. The card shows these |
-| `kernels/lib.py` | Fixed-point helpers from SUL `engine.py`, plus `s64`, `u64`, `cdiv`, `hi_u`, `hi_s` |
+| `rekit.fixedpoint` | Fixed-point helpers from SUL `engine.py`, plus `s64`, `u64`, `cdiv`, `hi_u`, `hi_s` |
 | `kernels/k_<addr>.py` | One kernel per lambda: `run(x, a)` returns p0..p4. Example: `k_148236e40.py` (6/6) |
 | `briefs/lambda.md` | Translator brief: what to read, how to write the kernel, how to test, how to report |
-| `.claude/agents/haiku-translator.md` | Project-local agent. It may write only `kernels/k_ADDR.py` and `translate/ADDR.md` |
-| `wave.sh ADDRFILE [JOBS]` | Runs a wave of translators headless and in parallel; prints one summary |
+| `agents/haiku-translator.md` | Translator agent. It may write only `kernels/k_ADDR.py` and `translate/ADDR.md` |
+| `rk -t eu5-1.4.9 waves run --agent haiku-translator --brief briefs/lambda.md ADDRFILE` | Runs a wave of translators headless and in parallel; prints one summary |
 
 ## Setup
 
 - Windows Python `C:\Python312\python.exe` (unicorn 2.1.4, capstone). From WSL: `cmd.exe /c` with `wslpath -w` paths.
-- Capture needs game 1.4.9 and the SUL runner `tools/ai_build_sim/hook/run_hook.py`. Replay of snapshot cases needs
+- Capture needs game 1.4.9 and `rk -t eu5-1.4.9 frida run`. Replay of snapshot cases needs
   no game.
-- Decompiles in `~/ghidra_proj149/tree` (`decomp.sh 1 1 0xADDR` for a missing one).
+- Decompiles in `~/ghidra_proj149/tree` (`rk -t eu5-1.4.9 ghidra tree 1 1 0xADDR` for a missing one).
 
-## live_emu.py
+## live_emu.py (no rk command yet)
 
 - `Live()` reads pages from the game on first touch (ReadProcessMemory, 64 KB chunks). `Live(require=False)` works
   with no game, for snapshot replay.
@@ -59,14 +60,15 @@ All in `~/tools/eu5re` (copies in `tools/eu5re/`). Edit the source, not the copy
 
 1. onEnter at 0x147f9c7f0 (before the lambda call) sends `{freeze: row}`: the lambda address, rcx, rbp, r12, r14,
    rsp, the thread id and the whole stack from rsp to the stack top. Then the thread waits on `recv('go' + tid)`.
-2. The runner calls `snap_handler.handle(row)`. It runs the real lambda with `record=True` and adds the pages, the
+2. The runner calls `snap_handler.handle(row)` (no rk command yet). It runs the real lambda with `record=True` and adds the pages, the
    image base and the TEB to the row. Then the runner posts `go<tid>` and the thread goes on.
 3. onEnter at 0x147f9c834 (after the call) sends `{check: {seq, kind, p}}`: the curve the game built. The runner
    completes the row with it.
 
-Load it with the handler form of the runner command:
-`load C:\...\mnt_cap\p_lsnap.js|C:\...\mnt_cap\lsnap.jsonl|C:\...\eu5re\win\snap_handler.py` (`frida-hooks.md`).
-Then split the rows into `cases/<addr>.jsonl` and write `cases/index.json` for `card.py`. No script does this yet.
+Load it with the handler form of the runner `load` command (`Handle.load(js, out, handler=...)`, `frida-hooks.md`):
+`p_lsnap.js`, `lsnap.jsonl`, `~/tools/eu5re/win/snap_handler.py` (the handler has no rk command yet).
+Then `rk -t eu5-1.4.9 judge split [--cases CASES] lsnap.jsonl` writes `cases/<addr>.jsonl` and `cases/index.json` for
+`rk eu5 card`.
 
 Live cases (`p_lcase.js`) keep only the stack and read the rest from the game at replay. They need the game paused
 during the replay, inside the same game day as the capture. State drift makes them unreliable (see Findings).
@@ -74,14 +76,15 @@ during the replay, inside the same game day as the capture. State drift makes th
 ## Judge
 
 ```
-cmd.exe /c "C:\Python312\python.exe $(wslpath -w win/replay.py) C:\...\mnt_cap\cases\ADDR.jsonl $(wslpath -w kernels) C:\...\mnt_cap\k_ADDR.json --only ADDR"
+rk -t eu5-1.4.9 judge run --json k_ADDR.json ADDR      # cases and kernels from the target file, or --cases, --kernels
+rk -t eu5-1.4.9 judge run --all                        # every case file in one run
 ```
 
-- The judge reads snapshot rows (`pages`, `base`, `teb`) or live rows. `--truth-only` checks the emulator against the
-  capture before any kernel work.
+- The judge reads snapshot rows (`pages`, `base`, `teb`) or live rows. `--truth-only` (old `win/replay.py` only) checks the
+  emulator against the capture before any kernel work.
 - Truth: the real lambda runs with the captured registers and stack. A peek stop at `FUN_141b82b60` reads the CURVE
   (r8): kind and p0..p4. Then `k_<addr>.py run(x, a)` runs on a fresh emulator with the same memory.
-- The kernel must return the p values that the kind uses (`USED` in `replay.py`). Unused values are ignored.
+- The kernel must return the p values that the kind uses (`USED` in `rekit/judge/eu5.py`). Unused values are ignored.
 - Output: `ADDR PASS n/n kind K capture_match m/n`, or `FAIL` with up to 3 fails (`want`, `got`) in the JSON.
 - `missing_input`: the kernel read a page that the real code never read. The offset or base is wrong.
 - `WEAK constant p[i]` after PASS: that p had one value in every case. The cases cannot prove the branch that sets it.
@@ -89,16 +92,17 @@ cmd.exe /c "C:\Python312\python.exe $(wslpath -w win/replay.py) C:\...\mnt_cap\c
 
 ## Translation loop
 
-1. `card.py ADDR`: kind, case p values, labelled callees, and the decompile with locals dropped and fixed-point
+1. `rk -t eu5-1.4.9 eu5 card ADDR`: kind, case p values, labelled callees, and the decompile with locals dropped and fixed-point
    magic constants named. A NOTE says that Ghidra splits stack arrays (`alStack_170[3]` is `lStack_158`).
 2. The translator follows `briefs/lambda.md`. It calls callees with `x.call` and does not read their decompiles.
    It translates every branch, and never drops one as dead.
-3. `wave.sh ADDRFILE [JOBS]` in a background Bash call (one notification per wave). It skips addresses whose
-   `translate/ADDR.md` says PASS. `TIMEOUT` sets the time per task (default 900 s).
+3. `rk -t eu5-1.4.9 waves run --agent haiku-translator --brief briefs/lambda.md --pass-dir translate ADDRFILE` in a
+   background Bash call (one notification per wave). `--pass-dir` skips addresses whose `translate/ADDR.md` says PASS.
+   `--timeout` sets the time per task (default 900 s), `--jobs` the parallel tasks (default 8).
 4. The lead reads the FAIL and WEAK reports, adds labels for callees that come up often, and runs the next wave.
 
 A PASS is the judge's result, not the agent's claim. For another call site, write a probe that freezes the thread
-and sends the registers and the whole stack at the call, then change `Args` and the stop address in `replay.py`.
+and sends the registers and the whole stack at the call, then change `Args` and the stop address in `rekit/judge/eu5.py`.
 
 ## Findings (1.4.9, 2026-11-20)
 

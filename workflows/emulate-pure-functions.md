@@ -1,22 +1,23 @@
 # Emulate pure functions
 
-`~/tools/eu5re/emu.py` maps eu5.exe into unicorn and runs one function with Win64 arguments. Use it to test a Python
-port against the engine's own code, with no game run. 10k calls take under a second.
+`rk emu call` and the library `rekit.emu` (Image backend) map eu5.exe into unicorn and run one function with Win64
+arguments. Use them to test a Python port against the engine's own code, with no game run. 10k calls take under a second.
 
 ## Use
 
 ```
-cd ~/tools/eu5re && .venv/bin/python - <<'EOF'
-from emu import Emu
-e = Emu()
-obj = e.alloc(qwords=[0, K])          # lambda object: vtable slot at +0, captures at +8, +0x10 ...
+rk -t eu5-1.4.9 emu call 0x1482534d0 ARG...    # integer args only; prints the return value
+cd "/mnt/c/Users/Mjaklitsch/Documents/Deep Research" && ~/.local/share/rekit/venv/bin/python - <<'EOF'
+from rekit.emu import for_target
+e = for_target("eu5-1.4.9")              # Image backend
+obj = e.alloc(16, qwords=[0, K])          # lambda object: vtable slot at +0, captures at +8, +0x10 ...
 out = e.alloc(8); x = e.alloc(qwords=[value])
-e.call(0x1482534d0, obj, out, x)      # rcx, rdx, r8, r9; more arguments: stack_args=(...)
+e.call(0x1482534d0, obj, out, x)      # rcx, rdx, r8, r9; more arguments: stack=[...]
 print(e.q(out))                       # or the return value of e.call (rax)
 EOF
 ```
 
-- Reset the heap per call (`e.brk = 0x7fe000000000`) when you run thousands of calls.
+- Reset the heap per call (`e.reset_heap()`) when you run thousands of calls.
 - `call(..., limit=2_000_000)` stops runaway code. An error names the faulting RIP: that is a global, TLS or heap read.
 
 ## Test a port
@@ -31,5 +32,5 @@ EOF
 ## Limits
 
 Only code that reads no globals written at run time, no TLS and no heap gives the engine's answer. Constants in
-`.rdata` and code are fine: the whole image is mapped. For code that reads game state, use `win/live_emu.py`
-(`live-replay-judge.md`).
+`.rdata` and code are fine: the whole image is mapped. For code that reads game state, use
+`win/live_emu.py` (no rk command yet) or snapshot cases with `rk judge run` (`live-replay-judge.md`).
