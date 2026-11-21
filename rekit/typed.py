@@ -10,6 +10,7 @@ sources. Overlaps (a vec3 over a float) keep the better fact. L-only names get a
 are M meanings). Writes fields.tsv, conflicts.txt and verified.txt into out_dir.
 """
 import collections
+import csv
 import glob
 import math
 import re
@@ -568,3 +569,173 @@ def _add_typed_tools_cli(p):
     c.add_argument("--decomp", required=True, help="untyped decompile directory (f_*.c) for the ECX scan")
     c.add_argument("--out", required=True, help="output sigs.tsv file")
     c.set_defaults(func=run(sigs))
+
+    def match(a):
+        return field_match(a.root, a.out, a.min_types, a.pairs)
+    c = p.add_parser("match", help="field_match: name unit fields by matching their values against the DB tables")
+    c.add_argument("--root", required=True, help="folder with data/db and runs/chaos (the bridge layout)")
+    c.add_argument("--out", required=True, help="output directory for pack_matches.tsv and pack_match.tsv")
+    c.add_argument("--min-types", type=int, default=8, help="unit types a field must cover (default 8)")
+    c.add_argument("--pairs", action="store_true", help="also try field = a + b, a - b, a * b, a / b")
+    c.set_defaults(func=run(match))
+
+
+# ---- field_match (port of ntw-ai-bridge tools/field_match.py) -----------------------------------------------------------
+_FM_NICE = [0.001, 0.01, 0.1, 0.5, 2, 10, 100, 1000, math.pi / 180, 180 / math.pi, 1 / 3.6, 3.6, 1 / 60, 60, 0.25, 4, -1]
+
+
+def _fm_rows(db, t, key="key"):
+    with open(Path(db) / f"{t}.csv", newline="") as f:
+        return {r[key]: r for r in csv.DictReader(f)}
+
+
+def _fm_num(v):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _fm_db_values(root):
+    db = Path(root) / "data/db"
+    units, land, ent, proj = (_fm_rows(db, t) for t in ("units", "unit_stats_land", "battle_entities", "projectiles"))
+    out = {}
+    for k, r in land.items():
+        d = {}
+        for pre, src in (("unit.", units.get(k)), ("land.", r), ("man.", ent.get(r.get("man_entity"))),
+                         ("mount.", ent.get(r.get("mount_entity"))), ("proj.", proj.get(r.get("default_missile_type")))):
+            for c, v in (src or {}).items():
+                x = _fm_num(v)
+                if x is not None:
+                    d[pre + c] = x
+        out[k] = d
+    return out
+
+
+def _fm_load_dumps(root):
+    """[(type, {tag: bytes})] for every dumped unit."""
+    units = []
+    for f in sorted(glob.glob(str(Path(root) / "runs/chaos/raw_seed*/unit_raw.txt"))):
+        cur = None
+        for line in open(f):
+            if line.startswith("UNIT "):
+                cur = (line.split()[2], {})
+                units.append(cur)
+            elif line.startswith("A ") and cur:
+                _, tag, _, _, hx = line.split()
+                cur[1][tag] = bytes.fromhex(hx)
+    return units
+
+
+def _fm_close(a, b):
+    return abs(a - b) <= 1e-4 * max(1.0, abs(a), abs(b))
+
+
+def _fm_key(x):
+    return round(x, 3)
+
+
+def field_match(root, out_dir, min_types=8, pairs=False):
+    """Name game-object fields by matching their values against the DB tables (see the module doc of the old tool).
+
+    root: folder with data/db/*.csv and runs/chaos/raw_seed*/unit_raw.txt. Writes pack_matches.tsv (all UNVERIFIED
+    matches) and pack_match.tsv (fields facts for the typed view) into out_dir. Returns the summary text.
+    """
+    db, dumps = _fm_db_values(root), _fm_load_dumps(root)
+    types = sorted({t for t, _ in dumps if t in db})
+    head = f"{len(dumps)} units, {len(types)} types with DB rows\n"
+    # field values per type; None when two units of the type disagree (battle state, not a stat)
+    fields = collections.defaultdict(dict)
+    for t, areas in dumps:
+        if t not in db:
+            continue
+        for tag, b in areas.items():
+            for off in range(0, len(b) - 3, 4):
+                for kind, v in (("i32", struct.unpack_from("<i", b, off)[0]), ("f32", struct.unpack_from("<f", b, off)[0])):
+                    if kind == "f32" and not (math.isfinite(v) and (v == 0 or 1e-6 < abs(v) < 1e7)):
+                        continue
+                    if kind == "i32" and not -100000 < v < 100000:
+                        continue
+                    f = fields[(tag, off, kind)]
+                    if t in f and f[t] is not None and not _fm_close(f[t], v):
+                        f[t] = None
+                    elif t not in f:
+                        f[t] = float(v)
+    cols = sorted({c for t in types for c in db[t]})
+    out, n_cand = [], 0
+    for (tag, off, kind), f in fields.items():
+        vals = {t: v for t, v in f.items() if v is not None}
+        if len(vals) < min_types or len(vals) < 0.8 * len(f) or len({_fm_key(v) for v in vals.values()}) < 3:
+            continue
+        n_cand += 1
+        ts = sorted(vals)
+        hits = []
+        for c in cols:
+            pts = [(vals[t], db[t][c]) for t in ts if c in db[t]]
+            if len(pts) < min_types or len({_fm_key(y) for _, y in pts}) < 3:
+                continue
+            if all(_fm_close(x, y) for x, y in pts):
+                hits.append(("single", c, len(pts)))
+                continue
+            k = next((x / y for x, y in pts if y), None)
+            k = next((n for n in _FM_NICE if k and _fm_close(k, n)), None)
+            if k and len({_fm_key(v) for v in vals.values()}) >= 4 and all(_fm_close(x, k * y) for x, y in pts):
+                hits.append((f"scaled {k:.6g}", c, len(pts)))
+        if not hits and pairs:
+            t0, x0 = ts[0], vals[ts[0]]
+            idx = collections.defaultdict(list)       # column value for the first type -> columns
+            for c, y in db[t0].items():
+                idx[_fm_key(y)].append(c)
+            for ca, ya in db[t0].items():
+                for op, want in (("+", x0 - ya), ("-", ya - x0), ("*", x0 / ya if ya else None), ("/", ya / x0 if x0 else None)):
+                    if want is None:
+                        continue
+                    for cb in idx.get(_fm_key(want), []):
+                        if cb == ca or (op in "+*" and cb < ca):
+                            continue
+                        g = {"+": lambda p, q: p + q, "-": lambda p, q: p - q, "*": lambda p, q: p * q,
+                             "/": lambda p, q: p / q if q else math.nan}[op]
+                        pts = [(vals[t], g(db[t][ca], db[t][cb])) for t in ts if ca in db[t] and cb in db[t]]
+                        if min(len({_fm_key(db[t][c]) for t in ts if ca in db[t] and cb in db[t]}) for c in (ca, cb)) < 3:
+                            continue        # a near-constant column (hit_points 1) makes x * 1 look like a pair
+                        if len(pts) >= min_types and len({_fm_key(y) for _, y in pts}) >= 3 and all(_fm_close(x, y) for x, y in pts):
+                            hits.append((f"pair {op}", f"{ca} {op} {cb}", len(pts)))
+        for how, what, n in hits:
+            out.append((tag, f"0x{off:x}", kind, how, what, n, len({_fm_key(v) for v in vals.values()})))
+    out.sort(key=lambda r: (-r[5], r[0], int(r[1], 16)))
+    dst = Path(out_dir)
+    dst.mkdir(parents=True, exist_ok=True)
+    with open(dst / "pack_matches.tsv", "w") as f:
+        f.write("# UNVERIFIED candidates from tools/field_match.py: AREA OFFSET TYPE MATCH COLUMN(S) TYPES DISTINCT_VALUES\n"
+                "# areas: u Unit, g group, s0 first soldier, pN object at Unit+N, qN object at Soldier+N\n")
+        f.writelines("\t".join(map(str, r)) + "\n" for r in out)
+    # Unit / group / soldier matches as field facts for tools/fields_merge.py (typed view). H when one column matches
+    # one offset over many varied types; M when the column matches several offsets (a live count that still equals
+    # its start value 5 s in, e.g. men alive) or the evidence is thin.
+    struct_of = {"u": "unit", "g": "group", "s0": "soldier"}
+    # a Unit pointer whose target's matches all come from one table is a pointer to that table's record
+    rec = {"man": "other:entity_record", "mount": "other:entity_record", "proj": "other:projectile_record",
+           "unit": "other:unit_type"}
+    facts, via = [], collections.defaultdict(set)
+    for r in out:
+        if r[0][0] == "p" and not r[3].startswith("pair"):
+            via[r[0]].add(r[4].split(".")[0])
+    for tag, pres in sorted(via.items()):
+        if len(pres) == 1 and next(iter(pres)) in rec:
+            pre = next(iter(pres))
+            struct_of[tag] = rec[pre]
+            facts.append(f"unit\t0x{int(tag[1:], 16):03x}\tptr:{rec[pre]}\t{pre}_record\tH\ttools/field_match.py\t"
+                         f"target fields equal {pre}.* DB columns\n")
+    per_col = collections.Counter((r[0], r[4]) for r in out if r[0] in struct_of)
+    for tag, off, kind, how, what, n, nd in out:
+        if tag not in struct_of or how.startswith("pair"):
+            continue
+        conf = "H" if per_col[(tag, what)] == 1 and n >= 15 and nd >= 4 and how == "single" else "M"
+        col = what.split(".")[1] if struct_of[tag].startswith("other:") else what.replace(".", "_")   # records: one name
+        name = "db_" + col + ("" if how == "single" else "_x" + how.split()[1])
+        facts.append(f"{struct_of[tag]}\t0x{int(off, 16):03x}\t{'float' if kind == 'f32' else 'int'}\t{name}\t{conf}\t"
+                     f"tools/field_match.py\tequals {what}{'' if how == 'single' else ' ' + how} in {n} unit types\n")
+    (dst / "pack_match.tsv").write_text("".join(facts), encoding="utf-8")
+    return (head + f"{n_cand} candidate fields, {len(out)} matches -> pack_matches.tsv; "
+            f"{len(facts)} facts -> pack_match.tsv\n")

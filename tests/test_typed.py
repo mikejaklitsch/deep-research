@@ -138,3 +138,15 @@ def test_sigs_merge():
                           fx / "out", out)
         assert out.read_bytes() == _golden("sigs_merge_sigs.tsv"), "sigs_merge sigs.tsv differs from golden"
     assert text == _golden("sigs_merge.stdout.txt").decode("utf-8"), text
+
+
+def test_field_match():
+    from rekit.typed import field_match  # noqa: E402
+    fm = G / "t8b/field_match"
+    for pairs, suffix in ((False, ""), (True, "_pairs")):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = field_match(fm / "inputs", tmp, 8, pairs)
+            for name in ("pack_matches", "pack_match"):
+                got = (Path(tmp) / f"{name}.tsv").read_bytes()
+                assert got == (fm / f"{name}{suffix}.tsv").read_bytes(), f"{name}{suffix}.tsv differs from golden"
+        assert text == (fm / f"stdout_port{suffix}.txt").read_text(encoding="utf-8"), text
