@@ -1,0 +1,3 @@
+#!/bin/bash
+# Decompile the Napoleon.exe function CONTAINING each address. Usage: ndecc 0xADDR...; output ~/ghidra_ntw/out/f_<entry>.c
+cd ~/ghidra_ntw && MAXMEM=12G flock ~/ghidra_ntw/.ndec.lock ~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless ~/ghidra_ntw ntw -process Napoleon.exe -noanalysis -scriptPath ~/tools/gscripts -postScript DecompileContaining.java /home/mjaklitsch/ghidra_ntw/out "$@" 2>&1 | grep -E "DecompileContaining.java>|ERROR"

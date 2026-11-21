@@ -1,0 +1,6 @@
+#!/bin/bash
+# Typed decompile: apply re/fields/fields.tsv + sigs.tsv in a read-only Ghidra session (nothing saved), write ~/ghidra_ntw/out_typed/f_<addr>.c
+# Usage: ndec-typed 0xADDR [0xADDR...]   (or: ndec-typed --file LIST, one hex address per line)
+F=~/ntw-ai-bridge/re/fields
+if [ "$1" = "--file" ]; then set -- $(sed 's/^/0x/' "$2"); fi
+cd ~/ghidra_ntw && MAXMEM=12G flock ~/ghidra_ntw/.ndec.lock ~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless ~/ghidra_ntw ntw -process Napoleon.exe -noanalysis -readOnly -scriptPath ~/tools/gscripts -postScript DecompileTyped.java /home/mjaklitsch/ghidra_ntw/out_typed $F/fields.tsv $F/sigs.tsv "$@" 2>&1 | grep -E "DecompileTyped.java> (structs|no function)|ERROR|skip" | head -20

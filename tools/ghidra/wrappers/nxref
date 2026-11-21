@@ -1,0 +1,3 @@
+#!/bin/bash
+# References to Napoleon.exe addresses with Ghidra headless. Usage: nxref 0xADDR [0xADDR...]
+cd ~/ghidra_ntw && MAXMEM=12G ~/tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless ~/ghidra_ntw ntw -process Napoleon.exe -noanalysis -readOnly -scriptPath ~/tools/gscripts -postScript XrefsTo.java "$@" 2>&1 | grep -E "XREF|ERROR"
