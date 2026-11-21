@@ -13,7 +13,7 @@ import sys
 
 from . import target as T
 
-MODULES = ["pe", "disasm", "ghidra"]   # grows as tasks land: scan, symbols, annotate, rtti, match, nav, ...
+MODULES = ["pe", "disasm", "ghidra", "scan", "symbols", "annotate", "emu", "typed", "rtti", "match", "nav"]
 
 
 def hexaddr(s):
@@ -41,7 +41,12 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="module", required=True)
     sub.add_parser("targets", help="list targets").set_defaults(func=cmd_targets)
     for m in MODULES:
-        mod = importlib.import_module(f"rekit.{m}")
+        try:
+            mod = importlib.import_module(f"rekit.{m}")
+        except ModuleNotFoundError as e:
+            if e.name != f"rekit.{m}":
+                raise
+            continue                        # module not written yet (task pending)
         if hasattr(mod, "add_cli"):
             mod.add_cli(sub)
     a = ap.parse_args(argv)
