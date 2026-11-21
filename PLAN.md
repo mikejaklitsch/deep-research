@@ -241,7 +241,9 @@ T13 grows from T2a on.  T14, T15 last.  NTW build tasks join the waves; NTW cuto
 T0b captures goldens in the background before each wave.
 ```
 
-Done: T0a, T1, T3, T4. Remaining waves:
+Done (2026-11-20): T0a, T1, T2a, T2b, T3, T4, T5a, T5b (defines, modnames; define_value, gui_name, hidden_defines
+not yet), T6a, T6b, T7a, T7b, T7c, T8a, T8b vtables, T9a, T10a, T10b-1, T10b-2, T10b-3, T11a, T12, T13.0, T13.1.
+Open: T8b tools (fnwave), T7d, T8b scripts, T9b, T10b-4, T10b-5, T11b, T11c, T14, T15, NTW cutover. Remaining waves:
 {T2a, T5a, T9a, T8b Haiku tools} {T10a, T2b, T5b, T6a, T6b, T7a, T8a, T11b, T10b-1}
 {T7b, T7c, T7d, T11a, T10b-2, T10b-3, T10b-5, T8b scripts, T13 per module} {T11c, T12, T10b-4}
 {T14, T15, NTW cutover}. T9b and live T11 checks whenever the user's game can spare it.
