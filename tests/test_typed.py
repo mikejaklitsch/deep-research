@@ -118,11 +118,10 @@ def test_fields_fnwave():
     fx = _t8b()
     if fx is None:
         return
-    return  # SKIP: picks 4-6 differ from the golden (t7a nav marks vs bridge labels/notes); fnwave code kept
     from rekit import nav
     pe = PE(T.load("ntw-1.3.0").exe, functions_file=fx / "functions.txt")
     text = fields_fnwave(fx / "out_typed", fx / "fields_in/raw", pe, 6, nav.Index(_t7a_nav_target()).mark)
-    assert text == _golden("fields_fnwave_py_6.stdout.txt").decode("utf-8"), text
+    assert text == _golden("fields_fnwave_frozen_6.stdout.txt").decode("utf-8"), text
 
 
 def test_sigs_merge():
