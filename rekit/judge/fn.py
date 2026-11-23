@@ -18,14 +18,16 @@ It returns one value per OUT entry; None says "the function wrote nothing there"
 after the real call equal the bytes before it; generated Out buffers start as 0xcc so a real write shows).
 
 Generated cases: case i is built from random.Random(f"{seed}:{i}") on the Image backend, twice (the real call
-and the kernel each get their own emulator over identical memory). Int specs hit their edges (lo, hi, 0, +-1)
-about one time in eight. A spec may be any callable c -> value (c.rnd, c.x, c.v, c.alloc, c.code).
+and the kernel each get their own emulator over identical memory). Int specs hit their edges (lo, hi and the
+engine boundaries in BOUNDS inside the range) about one time in eight. A spec may be any callable c -> value
+(c.rnd, c.x, c.v, c.alloc, c.code).
 Snapshot rows (mode "fn", keys fn, rcx, rdx, r8, r9, rsp, stk, base, teb, pages): the same kernel, no
 DEFINES/VALUES/STUBS (the memory is the game's), arguments from the registers and the stack at rsp+0x28.
 
-Verdicts (the core judge's format, plus distinct, min_distinct and invalid):
-    PASS           every case matches and the outputs took at least MIN_DISTINCT distinct values
-    WEAK           every case matches but fewer distinct outputs than MIN_DISTINCT
+Verdicts (the core judge's format, plus distinct, min_distinct, invalid, requested, min_valid):
+    PASS           every case matches, the outputs took at least MIN_DISTINCT distinct values, and the valid cases
+                   are at least MIN_VALID (default 30, a kernel may set it) and MIN_SHARE (25%) of those requested
+    WEAK           every case matches but too few distinct outputs or too few valid cases (thin evidence)
     missing_input  no mismatch, but the real code read memory the case did not provide
     FAIL           a mismatch, a kernel error, or a real-call error
 A generated case on which the real call cannot complete is not a case: it is counted in `invalid` (with one
@@ -41,6 +43,51 @@ import traceback
 SENT = 0xcc
 
 
+# ---- case variation (shared with judge run --perturb) --------------------------------------------------------------
+# Engine boundaries: 1.0 in 1e5 and 2^30, the 1e5 multiply guard (0xb504f333) and the 1e5 -> 2^30 saturation edges.
+BOUNDS = (0, 1, -1, 100000, -100000, 1 << 30, -(1 << 30), 0xb504f333, 0xb504f334, -0xb504f333, -0xb504f334,
+          0x30d3fffffffff, -0x30d3fffffffff, 0x30d4000000000, -0x30d4000000000)
+
+
+def edge_values(lo, hi):
+    """lo, hi and the engine boundaries inside [lo, hi]."""
+    return [v for v in (lo, hi) + BOUNDS if lo <= v <= hi]
+
+
+def vary(rnd, v, size=8):
+    """A variant of the int v (signed, `size` bytes): a boundary, a small step, a sign flip, a scale, or a random
+    value of v's magnitude. One routine for generated edges and for perturbed snapshot inputs."""
+    bits = 8 * size
+    lo, hi = -(1 << bits - 1), (1 << bits - 1) - 1
+    if size == 1:
+        return rnd.choice((0, 1, 2, rnd.randint(0, 255), v ^ 1))
+    m = abs(v) * 4 + 100000
+    w = rnd.choice((
+        lambda: rnd.choice(edge_values(lo, hi)),
+        lambda: v + rnd.choice((1, -1)),
+        lambda: -v,
+        lambda: v * 2,
+        lambda: v // 2,
+        lambda: rnd.randint(-m, m),
+        lambda: rnd.randint(-m, m),
+        lambda: rnd.randint(lo, hi)))()
+    return max(lo, min(hi, w))
+
+
+def invalid_reason(x, ex):
+    """(class, reason) when a real call cannot finish on the case memory, else None: no_return (NoReturn: a loop
+    or a jump into data), bad_pointer (it read memory the case does not have), ran_data (it executed data)."""
+    from ..emu import NoReturn
+    if isinstance(ex, NoReturn):
+        return "no_return", f"real call {ex}"
+    if x.missing:
+        return "bad_pointer", f"real code read {', '.join(hex(m) for m in x.missing[:3])} (outside the case memory)"
+    ip = x.u.reg_read(x.R_IP)
+    if not x.in_image(ip) and ip != x.ret:
+        return "ran_data", f"real call ran data at {ip:#x}: {str(ex)[:80]}"
+    return None
+
+
 # ---- specs ---------------------------------------------------------------------------------------------------------
 class Int:
     fmt = "<q"
@@ -52,8 +99,7 @@ class Int:
     def __call__(self, c):
         r = c.rnd
         if self.edges and r.random() < 0.125:
-            e = [v for v in (self.lo, self.hi, 0, 1, -1) if self.lo <= v <= self.hi]
-            return r.choice(e)
+            return r.choice(edge_values(self.lo, self.hi))
         return r.randint(self.lo, self.hi)
 
 
@@ -189,11 +235,23 @@ def _norm(v, o):
 
 # ---- cases ---------------------------------------------------------------------------------------------------------
 class Args:
-    def __init__(self, args, v=None):
+    """a.args, a.rcx .. a.r9, a.v (VALUES), and the kernel's NAMES for the arguments in order (a.obj, a.param3)."""
+    def __init__(self, args, v=None, names=()):
         self.args = list(args)
         self.v = v or {}
         for r, val in zip(("rcx", "rdx", "r8", "r9"), self.args):
             setattr(self, r, val)
+        for n, val in zip(names, self.args):
+            setattr(self, n, val)
+
+
+# Thin evidence: a PASS needs at least MIN_VALID judged cases and MIN_SHARE of the requested ones, else WEAK.
+MIN_VALID, MIN_SHARE = 30, 0.25
+
+
+def thin(valid, requested, min_valid=MIN_VALID, min_share=MIN_SHARE):
+    """True when valid judged cases are too few to back a PASS (see MIN_VALID, MIN_SHARE)."""
+    return valid < min_valid or valid < min_share * requested
 
 
 class Ctx:
@@ -234,7 +292,7 @@ def generated(k, pe, seed, i, record=False):
         c.put(x.g(va), spec)
     for name, spec in getattr(k, "VALUES", {}).items():
         c.v[name] = c.make(spec)
-    a = Args([c.make(s) for s in k.ARGS], c.v)
+    a = Args([c.make(s) for s in k.ARGS], c.v, getattr(k, "NAMES", ()))
     _install_stubs(x, k, a)
     return x, a
 
@@ -255,7 +313,7 @@ def from_row(k, pe, r):
     regs = [int(r[n], 0) for n in ("rcx", "rdx", "r8", "r9") if n in r]
     stk = bytes.fromhex(r.get("stk", ""))
     more = [struct.unpack_from("<Q", stk, 0x28 + 8 * j)[0] for j in range(max(0, len(k.ARGS) - 4))]
-    return x, Args([_signed(v, 64) for v in regs + more])     # signed, as generated args are
+    return x, Args([_signed(v, 64) for v in regs + more], names=getattr(k, "NAMES", ()))   # signed, as generated
 
 
 def case_row(k, pe, addr, seed, i, limit=2_000_000):
@@ -291,23 +349,9 @@ def truth(x, a, addr, outs, limit):
     return [o.read(x, b, ret) for o, b in zip(outs, before)]
 
 
-def _invalid(x, ex):
-    """(class, reason) when a generated case is not a valid input for the real function, else None: it did not
-    return, it read memory the case does not have (a random int used as a pointer), or it ran generated data."""
-    from ..emu import NoReturn
-    if isinstance(ex, NoReturn):
-        return "no_return", f"real call {ex}"
-    if x.missing:
-        return "bad_pointer", f"real code read {', '.join(hex(m) for m in x.missing[:3])} (outside the case memory)"
-    ip = x.u.reg_read(x.R_IP)
-    if not x.in_image(ip):
-        return "ran_data", f"real call ran generated data at {ip:#x}: {str(ex)[:80]}"
-    return None
-
-
 def judge_cases(k, addr, pairs, limit=2_000_000, stop_on_fail=False, generated=False):
     """pairs yields (make_real, make_kernel) callables, each giving a fresh (x, a) over the same case memory.
-    generated: a real call that cannot complete on the case memory makes the case invalid (see _invalid)."""
+    generated: a real call that cannot complete on the case memory makes the case invalid (see invalid_reason)."""
     outs = list(getattr(k, "OUT", [Ret()]))
     e = {"addr": f"{addr:x}", "n": 0, "pass": 0, "missing": 0, "invalid": 0, "errors": [], "fails": [],
          "min_distinct": getattr(k, "MIN_DISTINCT", 2)}
@@ -317,7 +361,7 @@ def judge_cases(k, addr, pairs, limit=2_000_000, stop_on_fail=False, generated=F
         try:
             want = truth(x, a, addr, outs, limit)
         except Exception as ex:
-            why = _invalid(x, ex) if generated else None
+            why = invalid_reason(x, ex) if generated else None
             if why:
                 e["invalid"] += 1
                 e["invalid_why"] = e.get("invalid_why") or {}
@@ -352,8 +396,11 @@ def judge_cases(k, addr, pairs, limit=2_000_000, stop_on_fail=False, generated=F
             if stop_on_fail:
                 break
     e["distinct"] = len(seen)
+    e["requested"] = e["n"] + e["invalid"]
+    e["min_valid"] = getattr(k, "MIN_VALID", MIN_VALID)
     if e["n"] and e["pass"] == e["n"]:
-        e["verdict"] = "PASS" if e["distinct"] >= e["min_distinct"] else "WEAK"
+        weak = e["distinct"] < e["min_distinct"] or thin(e["n"], e["requested"], e["min_valid"])
+        e["verdict"] = "WEAK" if weak else "PASS"
     elif e["missing"] and e["pass"] + e["missing"] == e["n"] or (not e["n"] and e["invalid"]):
         e["verdict"] = "missing_input"
     else:
@@ -444,7 +491,8 @@ def mutant_check(kernel_path, run_judge, max_n=None, timeout=30):
 
 
 def line(e):
-    s = f"{e['addr']} {e['verdict']} {e['pass']}/{e['n']} distinct {e['distinct']} (min {e['min_distinct']})"
+    s = (f"{e['addr']} {e['verdict']} {e['pass']}/{e['n']} distinct {e['distinct']} (min {e['min_distinct']}) "
+         f"valid {e['n']}/{e['requested']} (floor {e['min_valid']}, {MIN_SHARE:.0%})")
     if e["invalid"]:
         s += f" invalid {e['invalid']} ({'; '.join(e['invalid_why'].values())[:240]})"
     if e["errors"]:

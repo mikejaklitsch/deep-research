@@ -85,4 +85,5 @@ def test_kernel_lib_names():
     want = {"FX", "mul_fx", "div_fx", "to_1e5", "mul_1e5", "from_1e5", "pow_fx", "log2_fx", "I64_MAX", "I64_MIN",
             "s64", "cdiv", "M64", "u64", "hi_u", "hi_s", "modifier_value", "good_share"}
     assert want <= set(dir(kernel_lib))
-    assert len(load_kernels(KERNELS)) == 133
+    # the live SUL folder grows (235 kernels on 2026-11-23): the 133 golden kernels must be there, others may be
+    assert set(_golden()) <= set(load_kernels(KERNELS))

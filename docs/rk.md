@@ -151,7 +151,7 @@ rk retwidth ADDR...                         # u8, u32 or ? verdict for the retur
 
 ```
 rk judge split [--cases CASES] CAPTURE...   # split capture rows into cases/<addr>.jsonl and index.json
-rk judge run [--all] [--kernels KERNELS] [--cases CASES] [--recorded] [--json JSON] [ADDR]   # judge kernels against their saved cases
+rk judge run [--all] [--kernels KERNELS] [--cases CASES] [--recorded] [--json JSON] [--perturb N] [--seed SEED] [ADDR]   # judge kernels against their saved cases
 rk judge fn ADDR KERNEL.py [--cases N] [--seed S] [--rows FILE...] [--limit N] [--json OUT] [--mutants [MAX]]   # judge a kernel against the real function on generated cases
 ```
 
@@ -159,12 +159,25 @@ rk judge fn ADDR KERNEL.py [--cases N] [--seed S] [--rows FILE...] [--limit N] [
 (`ARGS` for rcx, rdx, r8, r9 then the stack; `DEFINES` for image globals with ranges; `VALUES` for per-case tables;
 `STUBS` for callees the case supplies) and the outputs (`OUT`: `Ret(bits)`, `Mem(at, size, nowrite=True)`), then
 `run(x, a)` returns one value per output, `None` for "the function wrote nothing there". Case i is built from
-`Random(f"{seed}:{i}")` on the exe image. Verdicts: PASS, WEAK (fewer than `MIN_DISTINCT` distinct outputs),
-missing_input, FAIL. A generated case the real call cannot finish (no return within `--limit`, a read outside the case
+`Random(f"{seed}:{i}")` on the exe image. Verdicts: PASS, WEAK (fewer than `MIN_DISTINCT` distinct outputs, or
+thin evidence: fewer than 30 valid cases or under 25% of those requested, `MIN_VALID` and `MIN_SHARE` in fn.py; the
+line prints `valid n/requested (floor 30, 25%)`), missing_input, FAIL. A generated case the real call cannot finish (no return within `--limit`, a read outside the case
 memory, a jump into generated data) is counted as `invalid` with its reason, not judged. `--rows` runs the same kernel
 on snapshot rows (mode "fn": rcx..r9, rsp, stk, base, teb, pages). `--mutants` also judges one-edit mutants of the
 kernel's def bodies and lists the survivors. Examples: tests/golden/judge_fn (pow, the stability stepper, allowed
-maintenance, two inherent lambdas).
+maintenance, two inherent lambdas, 14820ea20).
+
+`judge run --perturb N` (rekit/judge/perturb.py) adds N varied copies of every saved case, so a WEAK verdict (a CURVE
+slot the same in every capture) can move. The real run of each case is traced for the scalar values it reads on
+saved pages (game memory and writable image sections such as the defines; not pointers, code or constants). A varied
+case rewrites one to three of them with the same variation routine `judge fn` uses (`fn.vary`); a case whose real run
+cannot finish is dropped by the same rule (no_return, bad_pointer, ran_data, plus no_curve and cpu_fault). Bands: NEAR
+(every varied value within 4x of the saved one or of 1.0, same sign, or zero) and EXTREME (huge values, I64 limits).
+Verdict with perturbation: FAIL when a NEAR case fails (a wrong formula), FAIL_RANGE when only EXTREME cases fail (a
+missing saturation branch), else PASS or WEAK (a PASS on thin varied evidence is WEAK). The line shows before and
+after verdicts, near and all pass counts, distinct outputs before and after, kept cases per band, drops by reason and
+the first failing varied case (band, writes, want, got); `--json` also has a guess at the missing operation. The last
+line is the movement table (`WEAK -> PASS: n; ...`). Without the flag `judge run` is unchanged.
 
 ### rec
 

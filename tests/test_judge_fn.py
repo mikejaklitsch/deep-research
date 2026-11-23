@@ -15,11 +15,14 @@ _PE = for_target(T.load("eu5-1.4.9"))
 
 
 def _mutant(path, old, new):
+    import shutil
     src = path.read_text()
     assert src.count(old) == 1, old
     d = tempfile.mkdtemp(prefix="rk-mut-")
     f = Path(d) / path.name
     f.write_text(src.replace(old, new))
+    for h in ("lambda_case.py", "soup.py"):          # helpers the lambda kernels import from their folder
+        shutil.copy(path.parent / h, d)
     return load_kernel(f)
 
 
@@ -44,13 +47,33 @@ def test_weak_when_few_distinct_outputs():
 def test_ejudge_false_fails_pass_with_reason():
     """Acceptance 3: 0x148233340 and 0x148235f70 (ejudge FAIL: "wrote no curve") pass. The real difference: on those
     ejudge trials the real call never returned (it jumped into random scope memory and hit the instruction limit,
-    which ejudge read as "no write"). Such cases are invalid here, counted with their reason, not judged."""
-    for addr, nw in ((0x148233340, False), (0x148235f70, True)):
-        e = F.judge_generated(load_kernel(K / f"k_{addr:x}.py"), _PE, addr, 600, seed=1)
-        assert e["verdict"] == "PASS" and e["pass"] == e["n"] >= 20, F.line(e)
-        assert e["invalid"] and set(e["invalid_why"]) <= {"no_return", "bad_pointer", "ran_data"}
-    assert "no_return" in F.judge_generated(load_kernel(K / "k_148233340.py"), _PE, 0x148233340, 600,
-                                            seed=1)["invalid_why"]
+    which ejudge read as "no write"). On ejudge's random soup such cases are invalid, counted with their reason, and
+    the few valid ones make only a WEAK (thin evidence); with the declared scope layout (lambda_case.py, N9) every
+    case is valid and the verdict is a PASS."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("soup", K / "soup.py")
+    soup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(soup)
+    for addr in (0x148233340, 0x148235f70):
+        e = F.judge_generated(load_kernel(K / f"k_{addr:x}.py"), _PE, addr, 300, seed=3)
+        assert e["verdict"] == "PASS" and e["pass"] == e["n"] == 300 and e["invalid"] == 0, F.line(e)
+    k = load_kernel(K / "k_148233340.py")
+    k.VALUES, k.ARGS, k.STUBS = soup.VALUES, soup.ARGS, {}
+    e = F.judge_generated(k, _PE, 0x148233340, 600, seed=1)
+    assert e["pass"] == e["n"] and e["verdict"] == "WEAK", F.line(e)        # few valid cases: thin
+    assert "no_return" in e["invalid_why"] and set(e["invalid_why"]) <= {"no_return", "bad_pointer", "ran_data"}
+
+
+def test_reviewer_mutants_of_14820ea20_fail():
+    """N9 acceptance 4: the two one-edit mutants of the SUL kernel 14820ea20 that passed ejudge 39/39 (review/mut
+    k4_ea20_gp, k5_ea20_sat) fail on cases that reach both gates. 14820ea20 has no saved case, so judge run
+    --perturb cannot see it; judge fn with the declared layout does."""
+    addr, p = 0x14820ea20, K / "k_14820ea20.py"
+    assert F.judge_generated(load_kernel(p), _PE, addr, 300, seed=3)["verdict"] == "PASS"
+    for old, new in (("if x.b(s + 0x6275) == 1:", "if x.b(s + 0x6275) == 2:"),
+                     ("if v < -0x30d3fffffffff:", "if v < -0x30d3ffffffff0:")):
+        m = _mutant(p, old, new)
+        assert F.judge_generated(m, _PE, addr, 300, seed=3)["verdict"] == "FAIL", new
 
 
 def test_no_write_outcome():

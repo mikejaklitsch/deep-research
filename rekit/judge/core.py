@@ -30,11 +30,15 @@ VERDICTS = ("PASS", "WEAK", "missing_input", "FAIL")
 
 
 def emulator(pe, r):
-    """A fresh emulator over a case row's saved pages, with its stack bytes at rsp."""
+    """A fresh emulator over a case row's saved pages, with its stack bytes at rsp, and the row's perturbation
+    writes ([[addr, hex bytes], ...] under "writes", from rekit.judge.perturb) applied."""
     if "pages" not in r:
         raise RuntimeError("case has no saved pages (a live case needs the Live backend)")
     from ..emu import Emulator, Frozen          # unicorn loads only here: NTW replay, kloop and the bridge shims skip it
-    return Emulator(Frozen.from_case(pe, r), overlays={int(r["rsp"], 0): bytes.fromhex(r["stk"])}, tid=r.get("tid"))
+    x = Emulator(Frozen.from_case(pe, r), overlays={int(r["rsp"], 0): bytes.fromhex(r["stk"])}, tid=r.get("tid"))
+    for a, b in r.get("writes", ()):
+        x.write(a, bytes.fromhex(b))
+    return x
 
 
 def load_kernel(path):
@@ -71,6 +75,7 @@ def finish(e):
     vals = e.pop("vals", [])
     used = e.get("used", USED.get(e.get("kind"), []))
     cols = list(zip(*vals)) if vals else []
+    e["distinct"] = len(set(map(tuple, vals)))
     e["constant_p"] = [used[i] for i, c in enumerate(cols) if len(set(c)) == 1]
     if e["n"] and e["pass"] == e["n"]:
         e["verdict"] = "WEAK" if e["constant_p"] and e["n"] > 1 else "PASS"
@@ -187,6 +192,18 @@ def add_cli(sub):
         if not kdir:
             raise SystemExit("no kernel folder: pass --kernels or set [data] kernels in the target")
         addr = None if a.all else a.addr.lower().removeprefix("0x")
+        if a.perturb:
+            from . import perturb as P
+            by = {}
+            for f in case_files(cases_dir(a), addr):
+                by[f.stem] = list(read_rows(f))
+            res = P.run(by, load_kernels(kdir), for_target(t), a.perturb, a.seed)
+            if a.json:
+                Path(a.json).write_text(json.dumps(res, indent=1), encoding="utf-8")
+            for ad, e in res.items():
+                print(P.line(ad, e))
+            print(" ".join(f"{k}: {n};" for k, n in P.movement(res).items()))
+            return
         res = run_cases(cases_dir(a), kdir, for_target(t), addr=addr,
                         truth="recorded" if a.recorded else "emulate")
         if a.json:
@@ -203,6 +220,9 @@ def add_cli(sub):
     c.add_argument("--recorded", action="store_true",
                    help="take the truth from the recorded values instead of emulating the real function")
     c.add_argument("--json", help="also write the full verdict entries here")
+    c.add_argument("--perturb", type=int, metavar="N",
+                   help="also judge N varied copies of each case (rekit.judge.perturb)")
+    c.add_argument("--seed", default="0", help="--perturb seed")
     c.set_defaults(func=do_run)
 
     from .fn import add_cli as add_fn
