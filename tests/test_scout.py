@@ -111,3 +111,9 @@ def test_scout_save_without_notes_path_fails_clearly():
             assert "no [data] scouts or root path" in str(e)
         else:
             raise AssertionError("save must refuse when the target has no scouts or root path")
+
+
+def test_eu5_target_resolves_scouts_path():
+    # path only: the test never opens or writes the file
+    t = T.load("eu5-1.4.9")
+    assert t.data_path("scouts") == T.ROOT / "targets/eu5-1.4.9/scouts_wide.md"
