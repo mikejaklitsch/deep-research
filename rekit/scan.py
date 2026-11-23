@@ -108,6 +108,74 @@ def caller_context(pe, site, n=3):
     return D.before(pe, site, n=n + 1)[:-1]
 
 
+def _entries64(pe):
+    """Sorted VAs of x64 primary .pdata entries (chained unwind chunks left out)."""
+    a = pe.pdata
+    keep = [pe._primary(int(b), int(e), int(u)) == int(b) for b, e, u in a]
+    return pe.base + a[np.array(keep, dtype=bool), 0].astype(np.int64)
+
+
+def call_graph(pe):
+    """Every direct E8 call and E9 jump from code to a function entry, in one sweep of the code sections.
+    -> (src, dst): int64 arrays of caller entry and callee entry VAs, unique pairs, no self edges, sorted by src.
+    A callee is an entry the same way callers() counts one: x64 a primary .pdata entry, or a leaf entry (16-byte
+    aligned, after int3 padding); x86 a function from the target's function list. A caller is pe.func_of(site)."""
+    if pe.bits == 64:
+        ent = _entries64(pe)
+    else:
+        ent = np.array(sorted({s for s, _ in pe.functions()}), dtype=np.int64)
+    src, dst = [], []
+    for s in _code(pe):
+        va0 = pe.base + s.rva
+        arr = np.frombuffer(pe.data, dtype=np.uint8, count=s.raw_size, offset=s.raw_off)
+        idx = np.nonzero((arr[:s.raw_size - 5] == 0xE8) | (arr[:s.raw_size - 5] == 0xE9))[0]
+        rel = (arr[idx + 1].astype(np.int64) | (arr[idx + 2].astype(np.int64) << 8) |
+               (arr[idx + 3].astype(np.int64) << 16) | (arr[idx + 4].astype(np.int64) << 24))
+        rel = np.where(rel >= 1 << 31, rel - (1 << 32), rel)
+        tgt = va0 + idx + 5 + rel
+        ok = np.isin(tgt, ent)
+        if pe.bits == 64:                                # leaf functions have no .pdata entry
+            t_off = tgt - va0
+            inside = (t_off >= 1) & (t_off < s.raw_size)
+            leaf = np.zeros_like(ok)
+            ti = t_off[inside & ~ok & (tgt % 16 == 0)]
+            leaf[np.nonzero(inside & ~ok & (tgt % 16 == 0))[0]] = arr[ti - 1] == 0xCC
+            ok |= leaf
+        src.append(va0 + idx[ok])
+        dst.append(tgt[ok])
+    sites = np.concatenate(src) if src else np.zeros(0, np.int64)
+    dst = np.concatenate(dst) if dst else np.zeros(0, np.int64)
+    callers_ = _funcs_of(pe, sites)
+    m = (callers_ >= 0) & (callers_ != dst)
+    pairs = np.unique(np.stack([callers_[m], dst[m]], axis=1), axis=0) if m.any() else np.zeros((0, 2), np.int64)
+    return pairs[:, 0].copy(), pairs[:, 1].copy()
+
+
+def _funcs_of(pe, vas):
+    """pe.func_of for many VAs (-1 where None): vectorized over .pdata, per address only for leaf gaps."""
+    out = np.full(len(vas), -1, dtype=np.int64)
+    if pe.bits == 64 and len(pe.pdata):
+        a = pe.pdata
+        r = vas - pe.base
+        i = np.searchsorted(a[:, 0], r, side="right") - 1
+        hit = (i >= 0) & (r < a[np.maximum(i, 0), 1].astype(np.int64))
+        prim = {}
+        for row in np.unique(i[hit]):
+            b, e, u = (int(x) for x in a[row])
+            prim[row] = pe.base + pe._primary(b, e, u)
+        hi = np.nonzero(hit)[0]
+        rows = i[hi]
+        heads = np.array([prim[x] for x in rows.tolist()], dtype=np.int64) if len(rows) else np.zeros(0, np.int64)
+        out[hi] = np.where(heads <= vas[hi], heads, pe.base + a[rows, 0].astype(np.int64))
+        rest = np.nonzero(~hit)[0]
+    else:
+        rest = np.arange(len(vas))
+    for k in rest.tolist():
+        f = pe.func_of(int(vas[k]))
+        out[k] = -1 if f is None else f
+    return out
+
+
 def pointer_refs(pe, value):
     """Aligned pointer-size slots outside code holding value. -> [(slot VA, run start)]: the run start is the first
     slot of the unbroken run of pointers into the main code section that holds it (the likely vtable)."""

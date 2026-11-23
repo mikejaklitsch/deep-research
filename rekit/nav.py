@@ -7,8 +7,9 @@ Index API (T7b tree/callers/refs, T7c known guard and T7d EU5 card build on it):
 
     ix = Index(t)               # t = rekit.target.load(...); every path comes from the target file
     ix.ent, ix.size[a], ix.name[a]   sorted entries; size in bytes; Ghidra name
-    ix.calls[a] / ix.callers[a]      callee list / caller set (x86: Ghidra export; x64: <ghidra out>/calls.tsv and
-                                     the FUN_ names in each decompile)
+    ix.calls[a] / ix.callers[a]      callee list / caller set (x86: Ghidra export; x64: <ghidra out>/calls.tsv, the
+                                     FUN_ names in each decompile, and every direct E8/E9 call from one sweep of the
+                                     exe, cached in work/<target>/calls_e8_<md5>.npz and loaded on first use)
     ix.func(va)                 entry of the function containing va (va itself when unknown)
     ix.labels[a]                label text (rekit.symbols, old two-column form kept); ix.symbols is the table
     ix.mentions()[a]            [(rank, short file, line no, text)] from the notes dirs and [data] mention_files
@@ -32,6 +33,77 @@ from collections import defaultdict
 
 from . import symbols as S
 from .target import resolve
+
+
+def call_graph_cache(t):
+    """(src, dst) arrays of the target's direct call graph (rekit.scan.call_graph), cached in
+    work/<target>/calls_e8_<md5>.npz. The first call sweeps the exe (about 45 s on eu5.exe); later calls load it."""
+    import numpy as np
+    from .pe import for_target as pe_for
+    md5 = t.md5 or pe_for(t).md5
+    f = t.work_dir() / f"calls_e8_{md5}.npz"
+    if f.exists():
+        z = np.load(f)
+        return z["src"], z["dst"]
+    from .scan import call_graph
+    print(f"nav: building the call graph cache {f.name} (once per exe)", file=sys.stderr, flush=True)
+    src, dst = call_graph(pe_for(t))
+    tmp = f.with_name(f.name + f".{os.getpid()}.tmp.npz")
+    np.savez(tmp, src=src, dst=dst)
+    os.replace(tmp, f)
+    return src, dst
+
+
+class _LazyGraph:
+    """The cached call graph, loaded on first use, with one sorted view per direction."""
+    def __init__(self, t):
+        self.t, self.views = t, None
+
+    def view(self, by):
+        if self.views is None:
+            import numpy as np
+            src, dst = call_graph_cache(self.t)
+            o = np.argsort(dst, kind="stable")
+            self.views = {"src": (src, dst), "dst": (dst[o], src[o])}
+        return self.views[by]
+
+
+class _Edges:
+    """a -> callees (list) or callers (set): the decompile-derived dict plus the E8 graph, read on demand."""
+    def __init__(self, base, graph, by, kind):
+        self.base, self.graph, self.by, self.kind = base, graph, by, kind
+
+    def _graph(self, a):
+        import numpy as np
+        keys, vals = self.graph.view(self.by)
+        i, j = np.searchsorted(keys, a, side="left"), np.searchsorted(keys, a, side="right")
+        return vals[i:j].tolist()
+
+    def get(self, a, default=None):
+        own, more = self.base.get(a), self._graph(a)
+        if own is None and not more:
+            return default
+        if self.kind is set:
+            return set(own or ()) | set(more)
+        out = list(own or [])
+        out += [c for c in more if c not in out]
+        return out
+
+    def __getitem__(self, a):
+        return self.get(a, self.kind())
+
+    def __contains__(self, a):
+        return self.get(a) is not None
+
+    def keys(self):
+        keys, _ = self.graph.view(self.by)
+        return set(self.base) | set(keys.tolist())
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def items(self):
+        return ((a, self[a]) for a in self.keys())
 
 
 class Index:
@@ -81,6 +153,10 @@ class Index:
         for f, cs in self.calls.items():
             for c in cs:
                 self.callers[c].add(f)
+        if not funcs or not funcs.exists():             # x64: add every direct call from the cached E8 sweep
+            graph = _LazyGraph(t)
+            self.calls = _Edges(self.calls, graph, by="src", kind=list)
+            self.callers = _Edges(self.callers, graph, by="dst", kind=set)
         self.symbols = S.for_target(t)
         self.labels = {a: s.text for a, s in self.symbols.by_addr.items()
                        if not (self.blind and s.text.startswith("?"))}

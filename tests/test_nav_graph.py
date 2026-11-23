@@ -43,3 +43,34 @@ def test_callers():
 
 def test_refs():
     _check([(f"refs_{a}", ["refs", a]) for a in ADDRS])
+
+
+# ---- N4: x64 callers from one E8/E9 sweep (cached in work/eu5-1.4.9/calls_e8_<md5>.npz) ----------------------------
+def test_eu5_callers_from_e8_sweep():
+    t = T.load("eu5-1.4.9")
+    ix = nav.Index(t)
+    want = {0x147eb4590, 0x1481ef640, 0x1495c7650}
+    assert want <= set(ix.callers[0x147edc0b0]), ix.callers[0x147edc0b0]
+    out = nav.callers(ix, 0x147edc0b0)
+    assert all(f"{a:08x}" in out for a in want), out
+    line = next(l for l in nav.card(ix, 0x147edc0b0).splitlines() if l.startswith("callers: "))
+    assert "147eb4590" in line, line
+    assert 0x147edc0b0 in ix.calls[0x147eb4590]
+
+
+def test_eu5_graph_agrees_with_scan_callers():
+    """The cached graph names the same callers as rekit.scan.callers on 20 sampled callees."""
+    import numpy as np
+    from rekit import scan as SC
+    from rekit.pe import for_target
+    t = T.load("eu5-1.4.9")
+    src, dst = nav.call_graph_cache(t)
+    u = np.unique(dst)
+    sample = [0x147edc0b0, 0x147ec6750] + [int(x) for x in u[np.linspace(0, len(u) - 1, 18).astype(int)]]
+    got = {f: set(src[dst == f].tolist()) for f in sample}
+    want = {f: set() for f in sample}
+    for r in SC.callers(for_target(t), sample):
+        if r.func is not None and r.func != r.target:
+            want[r.target].add(r.func)
+    bad = {f"{f:x}": (len(got[f]), len(want[f])) for f in sample if got[f] != want[f]}
+    assert not bad, bad
