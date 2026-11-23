@@ -17,7 +17,8 @@ the wrong phase, so the decode starts at the nearest function (or .pdata chunk) 
 import bisect
 import re
 import struct
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -37,6 +38,8 @@ class Ref:
     site: int         # instruction byte the reference was found at (the disp/imm field, or the E8/E9 opcode)
     kind: str         # "rip+N" (x64, N bytes from the field to the next instruction), "abs" (x86), "call", "jmp"
     func: int = None  # containing function entry, when known
+    verified: bool = None  # set by verify(): True when the site is this operand's field, False when it is not, None unchecked
+    note: str = None       # verify()'s "[unverified: ...]" text when verified is False
 
 
 # ---- byte scans ----------------------------------------------------------------------------------------------------
@@ -447,10 +450,72 @@ def lua_tables(pe):
     return out
 
 
+# ---- verification of byte hits -------------------------------------------------------------------------------------
+def _is_field(pe, r, ins):
+    """True when the decoded instruction ins has r as an operand field. x64: the field starts at the site and the
+    instruction ends N bytes after it (N from r.kind), and either a RIP-relative operand resolves to r.target or it is
+    a rel32 branch (E8, E9, 0F 8x: N = 4) to r.target. x86: the instruction covers the site and shows r.target as a
+    hex operand value."""
+    end = ins.address + ins.size
+    if not ins.address <= r.site < end:
+        return False
+    if r.kind.startswith("rip+"):
+        n = int(r.kind[4:])
+        if r.site != end - n:
+            return False
+        if ins.target == r.target:
+            return True
+        return n == 4 and re.fullmatch(r"0x[0-9a-f]+", ins.op_str) is not None and int(ins.op_str, 16) == r.target
+    return re.search(rf"0x{r.target:x}(?![0-9a-f])", ins.op_str) is not None
+
+
+def _covering(pe, site):
+    """Decoded instructions that may cover site: the D.start_of answer (resync), then the instruction containing()
+    finds in the function-entry decode. A lookup that raises (no boundary, outside the image) gives nothing."""
+    looks = (lambda: D.start_of(pe, site), lambda: (containing(pe, site) or (None,))[0])
+    starts = []
+    for look in looks:
+        try:
+            starts.append(look())
+        except (ValueError, IndexError):
+            starts.append(None)
+    out = []
+    for c in dict.fromkeys(s for s in starts if s is not None):
+        try:
+            ins = D.decode_at(pe, c)
+        except (ValueError, IndexError):
+            ins = None
+        if ins is not None and ins.address <= site < ins.address + ins.size:
+            out.append(ins)
+    return out
+
+
+def verify(pe, r):
+    """r with verified and note set. A hit is verified when the instruction covering r.site has r as an operand field
+    (_is_field). An unverified hit is only marked, never dropped: its note names the covering instruction, or says
+    that nothing decodes there."""
+    cov = _covering(pe, r.site)
+    if any(_is_field(pe, r, ins) for ins in cov):
+        return replace(r, verified=True, note=None)
+    inside = [i for i in cov if i.address < r.site]
+    if inside:
+        note = f"[unverified: inside {inside[0].mnemonic} at 0x{inside[0].address:x}]"
+    elif cov:
+        note = f"[unverified: {cov[0].mnemonic} at 0x{cov[0].address:x} has no operand field here]"
+    else:
+        note = "[unverified: no decode]"
+    return replace(r, verified=False, note=note)
+
+
+def verify_all(pe, rs):
+    """verify() for each Ref in rs (the hits are kept, in order)."""
+    return [verify(pe, r) for r in rs]
+
+
 # ---- CLI-----------------------------------------------------------------------------------------------------------
 def add_cli(sub):
-    """rk scan refs X... | callers ADDR... [-c N] [--no-jmp] | ptrs ADDR... | ops VALUE | grep RX OPCODE... |
-    offset OFF [--any] | anyrefs ADDR..."""
+    """rk scan refs X... [--strict] | callers ADDR... [-c N] [--no-jmp] | ptrs ADDR... | ops VALUE | grep RX OPCODE... |
+    offset OFF [--any] | anyrefs ADDR... [--strict]"""
     from .cli import hexaddr, fmt
     from . import target as T
     from .pe import for_target
@@ -467,28 +532,45 @@ def add_cli(sub):
     p = sub.add_parser("scan", help="references, callers, pointers, operand and offset scans").add_subparsers(
         dest="cmd", required=True)
 
+    def mark(r):
+        return f"  {r.note}" if r.verified is False else ""
+
+    def hidden(r, a):
+        return a.strict and r.verified is False
+
+    def summary(rows, a):
+        bad = sum(1 for r in rows if r.verified is False)
+        if bad:
+            tail = "hidden by --strict" if a.strict else "--strict hides them"
+            print(f"{bad} of {len(rows)} hits are not instruction operands; {tail}", file=sys.stderr)
+
     def refs_cmd(a):
         pe = pe_of(a)
         # One sweep of .text for every address item; hits are split per target, keeping site order as a
-        # single-address call would.
+        # single-address call would. Each hit is verified as an operand field (verify); unverified ones are marked.
         addr_items = [x for x in a.items if re.fullmatch(r"0x[0-9a-fA-F]+", x)]
         by_addr = {}
         if addr_items:
-            for r in refs(pe, [hexaddr(x) for x in addr_items]):
+            for r in verify_all(pe, refs(pe, [hexaddr(x) for x in addr_items])):
                 by_addr.setdefault(r.target, []).append(r)
+        rows = []
         for x in a.items:
             if re.fullmatch(r"0x[0-9a-fA-F]+", x):
                 groups = [(hexaddr(x), by_addr.get(hexaddr(x), []))]
             else:
-                groups = string_refs(pe, x)
+                groups = [(va, verify_all(pe, rs)) for va, rs in string_refs(pe, x)]
                 if not groups:
                     print(f"{x!r} not found", flush=True)
             for va, rs in groups:
                 label = fmt(va) if x.startswith("0x") else f"{fmt(va)} {x!r}"
                 for r in rs:
-                    print(f"{label} site {fmt(r.site)} {r.kind} func {fn(r.func)}")
+                    rows.append(r)
+                    if not hidden(r, a):
+                        print(f"{label} site {fmt(r.site)} {r.kind} func {fn(r.func)}{mark(r)}")
+        summary(rows, a)
     c = p.add_parser("refs", help="code references to addresses (0x...) or C strings (xref, strrefs)")
     c.add_argument("items", nargs="+")
+    c.add_argument("--strict", action="store_true", help="print only hits that are instruction operands")
     c.set_defaults(func=refs_cmd)
 
     def callers_cmd(a):
@@ -543,12 +625,18 @@ def add_cli(sub):
         pe = pe_of(a)
         for x in a.addrs:
             t = hexaddr(x)
-            for r in callers(pe, [t]) + refs(pe, [t]):
+            for r in callers(pe, [t]):
                 print(f"{fmt(t)} {r.kind} {fmt(r.site)} func {fn(r.func)}")
+            rs = verify_all(pe, refs(pe, [t]))         # the code references: verified as in scan refs
+            for r in rs:
+                if not hidden(r, a):
+                    print(f"{fmt(t)} {r.kind} {fmt(r.site)} func {fn(r.func)}{mark(r)}")
+            summary(rs, a)
             for va in pe.ptrs_to(t):
                 print(f"{fmt(t)} ptr {fmt(va)} {pe.section_of(va).name}")
     c = p.add_parser("anyrefs", help="calls, jumps, code references and stored pointers (any_refs)")
     c.add_argument("addrs", nargs="+")
+    c.add_argument("--strict", action="store_true", help="hide the code references that are not instruction operands")
     c.set_defaults(func=anyrefs_cmd)
 
     def entfield_cmd(a):

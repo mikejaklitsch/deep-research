@@ -11,12 +11,16 @@ Where an old script was wrong, the test proves it instead of copying it:
 """
 import ast
 import re
+import struct
 import time
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 from rekit import disasm as D
 from rekit import scan as S
 from rekit import target as T
+from rekit.cli import main as rk_main
 from rekit.pe import for_target
 
 G = Path(__file__).parent / "golden/t2"
@@ -220,3 +224,96 @@ def test_eu5_scans_timed():
         assert l.mnemonic in ("call", "jmp") and int(l.op_str, 16) == 0x147ec6750, hex(r.site)
     assert all("0x1196c]" in l.op_str for l in off) and {l.address for l in off} <= {l.address for l in ops}
     assert all(l.mnemonic == "movabs" for l in gr)
+
+
+# ---- verified references: rk scan refs / anyrefs, --strict (eu5-1.4.9) -----------------------------------------------
+def _have_eu5():
+    if T.load("eu5-1.4.9").exe.exists():
+        return True
+    print("skipped verified-refs tests (no eu5-1.4.9 exe)")
+    return False
+
+
+def _rk(*argv):
+    """The rk CLI in-process on eu5-1.4.9 -> (stdout lines, stderr text)."""
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rk_main(["-t", "eu5-1.4.9", "scan", *argv])
+    return out.getvalue().splitlines(), err.getvalue()
+
+
+def _site(line):
+    return int(line.split(" site ")[1].split()[0], 16)
+
+
+def _func(line):
+    return line.split(" func ")[1].split()[0]
+
+
+def _truth(pe, site, t):
+    """(mnemonic, real): an independent decode, not scan.verify. The instruction covering site in a linear decode from
+    its function's entry (from 64 bytes back when the entry is unknown). real: that instruction has a RIP-relative
+    operand resolving to t whose disp32 is the four bytes at site, or is a call/jmp/jcc to t with its rel32 at site."""
+    f = pe.func_of(site)
+    cov = [l for l in D.span(pe, f if f is not None else site - 64, site + 16)
+           if l.address <= site < l.address + l.size]
+    if not cov:
+        return None, False
+    l = cov[-1]
+    end = l.address + l.size
+    m = re.search(r"\[rip ([+-]) 0x([0-9a-f]+)\]", l.op_str)
+    if m:
+        d = int(m.group(2), 16)
+        rip = end + (d if m.group(1) == "+" else -d)
+        return l.mnemonic, rip == t and site + 4 <= end and pe.read(site, 4) == struct.pack("<i", t - end)
+    branch = l.mnemonic in ("call", "jmp") or l.mnemonic.startswith("j")
+    return l.mnemonic, branch and l.op_str == f"0x{t:x}" and site + 4 == end and pe.read(site, 4) == struct.pack("<i", t - end)
+
+
+def test_refs_verified_0x14809f3c0():
+    """Default: every hit printed, the non-operands marked; --strict: only the verified ones, 20 functions. The two
+    marked sites: 0x147f36337 (inside a vmovss) and 0x14809f338 (inside a lea). The task named 0x148fe20e3, which is
+    not a hit of this query."""
+    if not _have_eu5():
+        return
+    pe = eu5()
+    default, err = _rk("refs", "0x14809f3c0")
+    strict, err_strict = _rk("refs", "0x14809f3c0", "--strict")
+    marked = sorted(hex(_site(l)) for l in default if "[unverified:" in l)
+    assert marked == ["0x147f36337", "0x14809f338"], marked
+    assert "2 of 22 hits are not instruction operands; --strict hides them" in err, err
+    assert len(default) == 22 and len({_func(l) for l in strict}) == 20
+    assert strict == [l for l in default if "[unverified:" not in l]
+    assert "hidden by --strict" in err_strict, err_strict
+    for l in default:
+        _, real = _truth(pe, _site(l), 0x14809f3c0)
+        assert real == ("[unverified:" not in l), l
+
+
+def test_refs_verified_other_addresses():
+    """Three more addresses with at least 5 references: every marked hit is a false hit by decoding, every unmarked
+    hit is real, and --strict output is a subset of the default output. anyrefs --strict agrees on the code refs."""
+    if not _have_eu5():
+        return
+    pe = eu5()
+    for t in (0x14fc20300, 0x147ec6750, 0x14fb7f420):
+        default, _ = _rk("refs", hex(t))
+        strict, _ = _rk("refs", hex(t), "--strict")
+        assert len(default) >= 5, (hex(t), len(default))
+        for l in default:
+            _, real = _truth(pe, _site(l), t)
+            assert real == ("[unverified:" not in l), (hex(t), l)
+        assert set(strict) <= set(default), hex(t)
+    a_default, _ = _rk("anyrefs", "0x147ec6750")
+    a_strict, _ = _rk("anyrefs", "0x147ec6750", "--strict")
+    assert set(a_strict) <= set(a_default)
+    assert all("[unverified:" not in l for l in a_strict if " site " in l and " func " in l)
+
+
+def test_verify_no_decode_is_marked_not_dropped():
+    """A site outside the image raises inside the lookups: the hit is kept and marked, nothing crashes."""
+    if not _have_eu5():
+        return
+    pe = eu5()
+    r = S.verify(pe, S.Ref(0x14809f3c0, pe.base - 0x1000, "rip+4"))
+    assert r.verified is False and r.note == "[unverified: no decode]", r

@@ -57,18 +57,20 @@ rk ghidra vtable NAME [N]                   # vtable slots of an MSVC RTTI class
 ### scan
 
 ```
-rk scan refs ITEM...                        # code references to addresses or C strings
+rk scan refs [--strict] ITEM...             # code references to addresses or C strings
 rk scan callers [-c C] [--no-jmp] ADDR...   # E8 calls and E9 jumps to each address
 rk scan ptrs ADDR...                        # aligned pointers outside code, with vtable run and slot
 rk scan ops VALUE...                        # instructions with each value as an operand
 rk scan grep REGEX OPCODE...                # instructions matching a regex on 'mnemonic op_str', by opcode bytes
 rk scan offset [--any] OFF                  # [reg+OFF] writes, or any use with --any
-rk scan anyrefs ADDR...                     # calls, jumps, code references and stored pointers
+rk scan anyrefs [--strict] ADDR...          # calls, jumps, code references and stored pointers
 rk scan entfield [--calls] PTR FIELD...     # reads of [REG + FIELD] after each load of [X + PTR]
 rk scan luareg                              # luaL_Reg-style name and function tables in data sections
 ```
 
 `scan offset` without `--any` lists only writes whose mnemonic is on its write list, so VEX stores such as `vmovdqu [reg+OFF], ymm0` are missed. Use `--any` to see them.
+
+`scan refs` (and the code references in `scan anyrefs`) match bytes, not instructions: on x64 any 4 bytes that would be a RIP-relative displacement to the address count, and on x86 any 4 bytes equal to it. A match can therefore start inside another instruction. Each hit is verified by decoding: the instruction covering the site (found with `dis` resync, else from the function entry) must have the site as its operand field, either a RIP-relative operand or a rel32 branch that resolves to the address (x86: the address shown as an operand of that instruction). Verified hits print as before. An unverified hit is still printed, with a suffix `[unverified: inside MNEM at 0x...]`, `[unverified: MNEM at 0x... has no operand field here]` or `[unverified: no decode]`, and stderr gets one line such as `2 of 22 hits are not instruction operands; --strict hides them`. `--strict` prints verified hits only. `scan callers` and the stored-pointer lines of `anyrefs` are not verified.
 
 ### symbols
 
