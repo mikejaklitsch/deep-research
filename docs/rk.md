@@ -40,7 +40,7 @@ rk dis span START END                       # every instruction in [START, END)
 rk dis before [-n N] ADDR...                # the N instructions ending at each ADDR
 ```
 
-`dis around` and `dis before` can fail with "no instruction boundary" inside very large functions. `dis span` reads the range directly and works there.
+`dis around` and `dis before` fail with "no instruction boundary" when ADDR is not an instruction start that linear decoding reaches (for example an operand site from `scan refs` inside an instruction); they then show the instruction that contains ADDR and print one stderr line saying so. `dis span` decodes from START as given and prints a stderr warning when START is not an instruction start.
 
 ### ghidra
 

@@ -11,6 +11,7 @@ The default hook gives a printable C string (pe.text_at). T5a registers symbol n
 """
 import functools
 import re
+import sys
 from dataclasses import dataclass
 
 import capstone
@@ -101,6 +102,19 @@ def resync(pe, va, back):
     return None
 
 
+def start_of(pe, va, back=40):
+    """va when resync reaches it, else the start of the instruction that contains va (resync from up to 15 bytes
+    below va, the nearest start whose instruction covers va). None when neither works."""
+    if resync(pe, va, back) is not None:
+        return va
+    for c in range(va - 1, va - 16, -1):
+        if resync(pe, c, back) is not None:
+            i = decode_at(pe, c)
+            if i is not None and c + i.size > va:
+                return c
+    return None
+
+
 def _no_sync(va, back):
     return ValueError(f"0x{va:x}: no instruction boundary found {back} bytes before it")
 
@@ -121,8 +135,15 @@ def around(pe, va, before=40, count=30):
     return (head + lines[k:])[:size]
 
 
+SPAN_MAX = 1 << 20      # bytes; a bad END (a decimal read as hex) must not decode the rest of the image
+
+
 def span(pe, start, end):
-    """Every instruction from start up to (not including) end. An instruction that runs past end is left out."""
+    """Every instruction from start up to (not including) end. An instruction that runs past end is left out.
+    ValueError unless start < end <= start + SPAN_MAX."""
+    if not start < end <= start + SPAN_MAX:
+        raise ValueError(f"span needs hex addresses with START < END and END - START at most {SPAN_MAX} bytes "
+                         f"(got 0x{start:x} 0x{end:x}); usage: rk dis span START END")
     return [_line(pe, i) for i in _raw(pe, start, end - start)]
 
 
@@ -164,9 +185,22 @@ def add_cli(sub):
 
     p = sub.add_parser("dis", help="disassembly: around, span, before").add_subparsers(dest="cmd", required=True)
 
+    def shown(pe, va, show):
+        """show(va); when va is not reached by resync, show the instruction that contains it (one stderr line)."""
+        try:
+            return show(va), va
+        except ValueError:
+            st = start_of(pe, va)
+            if st is None or st == va:
+                raise
+            print(f"{fmt(va)} is inside the instruction at {fmt(st)}; showing that", file=sys.stderr)
+            return show(st), st
+
     def around_cmd(a):
+        pe = pe_of(a)
         va = hexaddr(a.addr)
-        print(render(around(pe_of(a), va, before=a.b, count=a.n), mark=va))
+        lines, st = shown(pe, va, lambda s: around(pe, s, before=a.b, count=a.n))
+        print(render(lines, mark=st))
     c = p.add_parser("around", help="instructions around ADDR")
     c.add_argument("addr")
     c.add_argument("-b", type=int, default=40)
@@ -174,7 +208,14 @@ def add_cli(sub):
     c.set_defaults(func=around_cmd)
 
     def span_cmd(a):
-        print(render(span(pe_of(a), hexaddr(a.start), hexaddr(a.end))))
+        pe = pe_of(a)
+        start = hexaddr(a.start)
+        lines = span(pe, start, hexaddr(a.end))
+        st = start_of(pe, start)
+        if st != start:
+            where = f"inside the instruction at {fmt(st)}" if st is not None else "not an instruction start"
+            print(f"warning: {fmt(start)} is {where}; decoding from there anyway", file=sys.stderr)
+        print(render(lines))
     c = p.add_parser("span", help="every instruction in [START, END)")
     c.add_argument("start")
     c.add_argument("end")
@@ -182,10 +223,16 @@ def add_cli(sub):
 
     def before_cmd(a):
         pe = pe_of(a)
-        for x in a.addrs:
-            va = hexaddr(x)
-            print(f"-- {fmt(va)}")
-            print(render(before(pe, va, n=a.n), mark=va))
+        vas = [hexaddr(x) for x in a.addrs]
+        # every ADDR is checked first, so a count given as a second address fails before any output
+        for va in vas:
+            if pe.section_of(va) is None:
+                raise ValueError(f"{fmt(va)} is not in the image; usage: rk dis before [-n N] ADDR... "
+                                 "(N is the -n flag, not a second address)")
+        for va in vas:
+            lines, st = shown(pe, va, lambda s: before(pe, s, n=a.n))
+            print(f"-- {fmt(st)}")
+            print(render(lines, mark=st))
     c = p.add_parser("before", help="the N instructions ending at each ADDR")
     c.add_argument("addrs", nargs="+")
     c.add_argument("-n", type=int, default=6)
