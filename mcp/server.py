@@ -507,7 +507,7 @@ def eu5_defines(target: str, grep: str = "") -> str:
 @tool
 def eu5_modifier(target: str, key: str) -> str:
     """EU5 modifier id global as '0xVA<TAB>name' for an address (0x...) or for the names containing key."""
-    return _limited(eu5_plugin.modifier_text(_pe(target), key), 200, "no match")
+    return _limited(eu5_plugin.modifier_text(_pe(target), key, _target(target)), 200, "no match")
 
 
 @tool
