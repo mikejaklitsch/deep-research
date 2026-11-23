@@ -3,7 +3,7 @@ Task line gives ADDR (hex, no 0x, e.g. 148227680). Work in the folder that holds
 do not argue with it, change the code.
 
 ## Look (nothing else)
-`rk -t eu5-1.4.9 nav card ADDR` : kind, the p values it must return, captured cases, callees, the decompile.
+`rk -t eu5-1.4.9 eu5 card ADDR` : kind, the p values it must return, captured cases, callees, the decompile.
 Do NOT read callee decompiles. Unlabelled callees are called in the kernel with x.call; the real code runs.
 If kernels/k_ADDR.py exists, it is an earlier attempt and translate/ADDR.md says what failed: fix it.
 

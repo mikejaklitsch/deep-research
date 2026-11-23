@@ -4,8 +4,8 @@ tools/scout_labels.py, T7e).
     rk [-t TARGET] scout save TAG [--out FILE] < replies     ADDR | role | H/M/L | evidence, one per line
     rk [-t TARGET] scout labels FILE...                       same lines; deep/ADDR.txt uses its first line, tag deep
 
-save appends each line to <root>/re/coverage/scouts_wide.md (or to --out FILE, lines only, no labels) and labels every
-address that has no curated label yet. labels skips addresses nav marks K (described) and labels the rest.
+save appends each line to the target's [data] scouts file, else <root>/re/coverage/scouts_wide.md (or to --out FILE,
+lines only, no labels) and labels every address that has no curated label yet. labels skips addresses nav marks K (described) and labels the rest.
 """
 import re
 import sys
@@ -13,7 +13,7 @@ import sys
 from . import nav
 from . import target as T
 
-ADDR_RX = re.compile(r"(0x)?[0-9a-fA-F]{5,8}")
+ADDR_RX = re.compile(r"(0x)?[0-9a-fA-F]{5,16}")   # 5..8 digits (x86 NTW) up to 16 (x64 EU5: 9 digits)
 
 
 def _fields(line):
@@ -24,11 +24,22 @@ def _curated(ix, a):
     return a in ix.labels and not ix.labels[a].startswith("?")
 
 
+def _notes_path(t):
+    """The reply file: [data] scouts, else <root>/re/coverage/scouts_wide.md (NTW)."""
+    p = t.data_path("scouts")
+    if p is None:
+        root = t.data_path("root")
+        if root is None:
+            raise SystemExit(f"{t.name}: no [data] scouts or root path in {t.file}; add scouts = \"...\" or pass --out")
+        p = root / "re/coverage/scouts_wide.md"
+    return p
+
+
 def save(t, replies, tag, out=None):
     """Append reply lines to the notes file (or to out, lines only) and label each address without a curated label.
     replies is an iterable of lines. Returns the summary line."""
     ix = nav.Index(t)
-    notes = open(out or t.data_path("root") / "re/coverage/scouts_wide.md", "a")
+    notes = open(out or _notes_path(t), "a")
     n = 0
     try:
         for line in replies:

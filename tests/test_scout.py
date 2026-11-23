@@ -71,3 +71,43 @@ def test_scout_save_skips_curated_labels():
         assert scout.save(t, [f"{addr} | role | H | ev"], "h55") == "0 labels saved"
         assert (root / "re/labels.tsv").read_text() == before
         assert f"- {int(addr, 16):x} (h55, H): role; ev" in (root / "re/coverage/scouts_wide.md").read_text()
+
+
+def _eu5(root):
+    """EU5 1.4.9 with no root: labels and the reply file in the temp dir, functions from a fixture written here (no exe,
+    no Ghidra). addr_range is set so nav does not parse the PE."""
+    t = T.load("eu5-1.4.9")
+    funcs = root / "functions.txt"
+    funcs.write_text("147edc0b0 40 fn_a\n147ec6750 30 fn_b\n")
+    data = dict(t.data, functions=str(funcs), labels=str(root / "labels.tsv"), scouts=str(root / "scouts.md"),
+                addr_range=[0x140001000, 0x150000000], mention_files=[], notes=[])
+    data.pop("root", None)
+    return dataclasses.replace(t, data=data, ghidra=dict(t.ghidra, out=str(root / "out")))
+
+
+def test_scout_eu5_save_and_labels_x64():
+    with tempfile.TemporaryDirectory(prefix="rk-n2.") as d:
+        root = Path(d)
+        t = _eu5(root)
+        assert scout.save(t, ["147edc0b0 | fn role | H | evidence text"], "h55") == "1 labels saved"
+        assert (root / "labels.tsv").read_text().splitlines()[-1] == "147edc0b0\t? fn role (h55 H)"
+        assert (root / "scouts.md").read_text() == "- 147edc0b0 (h55, H): fn role; evidence text\n"
+        # labels: 9-digit x64 addresses, with and without 0x; a plain 8-digit one stays accepted
+        f = root / "h55.txt"
+        f.write_text("0x147ec6750 | fn two | M | ev\n147edc0b0 | fn one | L | ev\n")
+        assert scout.labels(t, [str(f)]) == "2 saved {'M': 1, 'L': 1}"
+        labels = (root / "labels.tsv").read_text()
+        assert "147ec6750\t? fn two (h55 M)" in labels
+        assert "147edc0b0\t? fn one (h55 L)" in labels
+
+
+def test_scout_save_without_notes_path_fails_clearly():
+    with tempfile.TemporaryDirectory(prefix="rk-n2.") as d:
+        t = _eu5(Path(d))
+        t = dataclasses.replace(t, data=dict(t.data, scouts=None))
+        try:
+            scout.save(t, ["147edc0b0 | fn role | H | ev"], "h55")
+        except SystemExit as e:
+            assert "no [data] scouts or root path" in str(e)
+        else:
+            raise AssertionError("save must refuse when the target has no scouts or root path")
