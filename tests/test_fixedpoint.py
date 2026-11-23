@@ -54,3 +54,39 @@ def test_matches_sul_engine():
         assert F.to_1e5(a) == E.to_1e5(a) and F.from_1e5(b) == E.from_1e5(b)
         assert F.from_1e5(b, 0xc340) == E.from_1e5(b, 0xc340)
         assert F.mul_1e5(a, b) == E.mul_1e5(a, b)
+
+
+def _s64(x):
+    """Signed 64-bit view of an integer, by explicit masks (the C wrap)."""
+    x &= 0xFFFFFFFFFFFFFFFF
+    return x - (1 << 64) if x >> 63 else x
+
+
+def _tdiv(x, y):
+    """C integer division, truncating toward zero, from the magnitudes."""
+    q = abs(x) // abs(y)
+    return q if (x >= 0) == (y >= 0) else -q
+
+
+def _mul_1e5_by_the_exe(a, b):
+    """mul_1e5 for a large factor, written from the exe's arithmetic (FUN_1482202c0) without the helper: the larger
+    operand is big, the other small; (big % 1e5) * small is a 64-bit imul, then / 1e5; (big / 1e5) * small is a
+    64-bit imul; the two are added in 64 bits."""
+    big, small = (a, b) if b <= a else (b, a)
+    rem = big - _tdiv(big, 100000) * 100000
+    part1 = _tdiv(_s64(rem * small), 100000)
+    part2 = _s64(_tdiv(big, 100000) * small)
+    return _s64(part1 + part2)
+
+
+# Large-factor cases (|factor| above 0xb504f333): the partial product (big / 1e5) * small overflows int64 here,
+# so the engine's wrap changes the result.
+LARGE_CASES = [(2 ** 62, 2 ** 20), (-(2 ** 62), 2 ** 20), (2 ** 62 + 12345, 3 ** 13), (4 * 10 ** 18, -(2 ** 25))]
+
+
+def test_mul_1e5_wraps_large_factor_split():
+    """(a) in-range products are unchanged by the wrap; (b) large-factor products equal the exe's wrapped values."""
+    for a, b in [(200000, 300000), (-150000, 100000), (123456789, 987654), (-3, 33333)]:
+        assert F.mul_1e5(a, b) == _s64(_tdiv(a * b, 100000)) == _tdiv(a * b, 100000)
+    for a, b in LARGE_CASES:
+        assert F.mul_1e5(a, b) == _mul_1e5_by_the_exe(a, b), (a, b)
