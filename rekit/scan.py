@@ -401,9 +401,16 @@ def add_cli(sub):
 
     def refs_cmd(a):
         pe = pe_of(a)
+        # One sweep of .text for every address item; hits are split per target, keeping site order as a
+        # single-address call would.
+        addr_items = [x for x in a.items if re.fullmatch(r"0x[0-9a-fA-F]+", x)]
+        by_addr = {}
+        if addr_items:
+            for r in refs(pe, [hexaddr(x) for x in addr_items]):
+                by_addr.setdefault(r.target, []).append(r)
         for x in a.items:
             if re.fullmatch(r"0x[0-9a-fA-F]+", x):
-                groups = [(hexaddr(x), refs(pe, [hexaddr(x)]))]
+                groups = [(hexaddr(x), by_addr.get(hexaddr(x), []))]
             else:
                 groups = string_refs(pe, x)
                 if not groups:

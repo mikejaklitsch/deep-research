@@ -66,6 +66,17 @@ def test_eu5_xref():
             assert kind == "rip+6", (label, hex(site), kind)
 
 
+def test_eu5_refs_batched_equals_single():
+    """One refs() sweep for several addresses gives, per address, the same Refs as one sweep per address."""
+    pe = eu5()
+    targets = [0x14fc20300, 0x14fb7f420, 0x147edc0b0]
+    batched = {}
+    for r in S.refs(pe, targets):
+        batched.setdefault(r.target, []).append(r)
+    for t in targets:
+        assert batched.get(t, []) == S.refs(pe, [t]), hex(t)
+
+
 def test_ntw_strrefs():
     pe = ntw()
     for s in _lines("ntw_strrefs.txt"):
