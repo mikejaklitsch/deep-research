@@ -741,8 +741,12 @@ def add_cli(sub):
              "unread": "unread functions in a call tree (--depth N, --all)",
              "label": "add or replace a curated label (ADDR TEXT)", "wave-known": "scout wave guard (TASKS OUT)",
              "decomp": "decompile missing functions in one Ghidra batch"}
+    forms = {"label": ("rk [-t TARGET] nav label ADDR TEXT",
+                       "Writes the target's labels file. A label already at ADDR is replaced by TEXT. A TEXT that starts "
+                       "with ? is an unverified scout read.")}
     for name, h in helps.items():
-        c = s.add_parser(name, help=h)
+        usage, desc = forms.get(name, (None, None))
+        c = s.add_parser(name, help=h, usage=usage, description=desc)
         c.add_argument("args", nargs=argparse.REMAINDER)
 
         def go(a, name=name):
