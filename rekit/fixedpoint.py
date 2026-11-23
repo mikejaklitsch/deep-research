@@ -171,8 +171,10 @@ def from_1e5(v, half=50000):
 
 
 def mul_1e5(a, b):
-    """a x b / 1e5 in 1e5 fixed point, truncated, with the engine's split for large factors."""
+    """a x b / 1e5 in 1e5 fixed point, truncated, with the engine's split for large factors. The split's two
+    products and their sum are 64-bit imul / add in the engine and wrap (FUN_1482202c0: (big % 1e5) * small / 1e5 +
+    (big / 1e5) * small); a and b are signed 64-bit values."""
     if abs(a) < 0xb504f334 and abs(b) < 0xb504f334:
         return cdiv(a * b, 100000)
     big, small = (a, b) if b <= a else (b, a)
-    return cdiv((big - cdiv(big, 100000) * 100000) * small, 100000) + cdiv(big, 100000) * small
+    return s64(cdiv(s64((big - cdiv(big, 100000) * 100000) * small), 100000) + s64(cdiv(big, 100000) * small))
