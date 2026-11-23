@@ -284,10 +284,11 @@ def defines_text(pe, grep=""):
             if grep.lower() in name.lower()]
 
 
-def modifier_text(pe, key):
+def modifier_text(pe, key, t=None):
     """'0xVA<TAB>name' lines of modifier_globals(pe): key is a global's address (0x...) if one matches, else the names
-    containing key (case-insensitive)."""
-    g = {int(k, 16): v for k, v in modifier_globals(pe).items()}
+    containing key (case-insensitive). With the target t the table comes from the work/ cache that register() uses."""
+    mg = _cached(t, "modifier_globals", modifier_globals) if t is not None else modifier_globals(pe)
+    g = {int(k, 16): v for k, v in mg.items()}
     try:
         va = int(key, 16)
     except ValueError:
@@ -328,7 +329,10 @@ def add_cli(sub):
     d.set_defaults(func=lambda a: print("\n".join(defines_text(PE.for_target(T.load(a.target)), a.grep)) or "no defines"))
     m = s.add_parser("modifier", help="EU5 modifier id global by address (0x...) or by name substring")
     m.add_argument("key")
-    m.set_defaults(func=lambda a: print("\n".join(modifier_text(PE.for_target(T.load(a.target)), a.key)) or "no match"))
+    def modifier_cmd(a):
+        t = T.load(a.target)
+        print("\n".join(modifier_text(PE.for_target(t), a.key, t)) or "no match")
+    m.set_defaults(func=modifier_cmd)
     v = s.add_parser("define-value", help="where a define's value lives: globals with refs and functions, vtable slots")
     v.add_argument("ns")
     v.add_argument("name")

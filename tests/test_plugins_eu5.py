@@ -62,10 +62,11 @@ def test_cli_defines_text():
 def test_cli_modifier_text():
     gold = _golden("modifier_globals_149.json")
     k, v = next(iter(gold.items()))
-    pe = PE.for_target(T.load("eu5-1.4.9"))
-    assert E.modifier_text(pe, k) == [f"0x{k}\t{v}"]          # by address
-    assert E.modifier_text(pe, "0x" + k) == [f"0x{k}\t{v}"]
-    by_name = E.modifier_text(pe, "accept")                   # by name substring, case-insensitive
+    t = T.load("eu5-1.4.9")
+    pe = PE.for_target(t)
+    assert E.modifier_text(pe, k, t) == [f"0x{k}\t{v}"]          # by address (cached table, as the CLI uses)
+    assert E.modifier_text(pe, "0x" + k, t) == [f"0x{k}\t{v}"]
+    by_name = E.modifier_text(pe, "accept", t)                   # by name substring, case-insensitive
     assert by_name and all("accept" in r.lower() for r in by_name)
 
 
