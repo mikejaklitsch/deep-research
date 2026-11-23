@@ -231,6 +231,7 @@ rk eu5 defines [GREP]                       # define values as 'VA<TAB>NS.NAME',
 rk eu5 modifier KEY                         # modifier id global by address (0x...) or by name substring
 rk eu5 define-value NS NAME                 # where a define's value lives: globals with refs and functions, vtable slots
 rk eu5 hidden-defines                       # defines the engine registers that no vanilla defines file declares
+rk eu5 scorers [--grep WORD] [--tasks FILE] # functions that read ai_debug: size, mark, label, breakdown strings; --tasks writes the non-K rows as wave tasks
 ```
 
 ### stats

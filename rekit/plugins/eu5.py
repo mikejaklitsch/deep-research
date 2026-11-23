@@ -355,6 +355,39 @@ def scorer_card(t, addr):
     return "\n".join(L)
 
 
+# ---- scorer survey (N6): the functions that read the ai_debug global -------------------------------------------------
+def scorer_rows(t):
+    """[{va, size, mark, label, strings}] for each function that references the target's ai_debug global ([data]
+    ai_debug). strings are the first breakdown strings bench.fstrings finds in the function."""
+    pe = PE.for_target(t)
+    ai = t.data.get("ai_debug")
+    if not ai:
+        raise SystemExit(f"{t.name}: no [data] ai_debug in {t.file}")
+    ix = NAV.Index(t)
+    readers = sorted({r.func for r in SC.refs(pe, [ai]) if r.func})
+    strs = breakdown_strings(pe, readers)
+    return [{"va": a, "size": ix.size.get(a, 0), "mark": ix.mark(a), "label": ix.label(a, 60),
+             "strings": strs.get(a, [])} for a in readers]
+
+
+def scorer_text(rows, grep=""):
+    """One line per row: 'VA  size  mark  label  | first strings'; grep (case-insensitive) keeps rows whose strings or
+    label contain it."""
+    g = grep.lower()
+    out = []
+    for r in rows:
+        if g and not (g in r["label"].lower() or any(g in s.lower() for s in r["strings"])):
+            continue
+        ss = " | ".join(r["strings"][:3])
+        out.append(f"{r['va']:x}  {r['size']:6d}  {r['mark']}  {r['label']}  {ss}".rstrip())
+    return out
+
+
+def scorer_tasks(rows):
+    """Task lines (hex, no 0x, one per line) of the rows that nav does not mark K (described)."""
+    return [f"{r['va']:x}" for r in rows if r["mark"] != "K"]
+
+
 # ---- text views for the CLI and MCP tools (rk eu5 defines / modifier / define-value / hidden-defines) -----------------
 def defines_text(pe, grep=""):
     """'VA<TAB>NS.NAME' lines of defines(pe) by address, only names containing grep (case-insensitive)."""
@@ -417,5 +450,18 @@ def add_cli(sub):
     v.add_argument("name")
     v.add_argument("--all", action="store_true", help="list every referencing function, not the first 12 per global")
     v.set_defaults(func=lambda a: print("\n".join(define_value_text(PE.for_target(T.load(a.target)), a.ns, a.name, full=a.all))))
+    sc = s.add_parser("scorers", help="AI scorers that read ai_debug: size, mark, label, breakdown strings; --tasks writes the rest")
+    sc.add_argument("--grep", default="", help="keep rows whose strings or label contain WORD (case-insensitive)")
+    sc.add_argument("--tasks", metavar="FILE", help="write the rows nav does not mark K as wave task lines (hex addresses)")
+    def scorers_cmd(a):
+        t = T.load(a.target)
+        rows = scorer_rows(t)
+        print("\n".join(scorer_text(rows, a.grep)) or "no scorers")
+        if a.tasks:
+            tasks = scorer_tasks(rows)
+            with open(a.tasks, "w", encoding="utf-8") as f:
+                f.write("".join(x + "\n" for x in tasks))
+            print(f"{len(tasks)} tasks written to {a.tasks}")
+    sc.set_defaults(func=scorers_cmd)
     h = s.add_parser("hidden-defines", help="defines the engine registers that no vanilla defines file declares")
     h.set_defaults(func=lambda a: print("\n".join(hidden_defines(PE.for_target(T.load(a.target)), T.load(a.target).data_path("vanilla_game"))) or "no hidden defines"))

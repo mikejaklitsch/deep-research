@@ -2,6 +2,7 @@
 defines: 1.4.9 equals defines.py output; 1.4.0 gives no defines (the old script has no pre-1.4.1 pattern).
 modifier_globals: 1.4.9 equals modnames.py output."""
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from rekit import pe as PE, target as T
@@ -99,3 +100,26 @@ def test_cli_define_value_text_truncates_funcs():
 def test_cli_hidden_defines_text():
     t = T.load("eu5-1.4.9")
     assert E.hidden_defines(PE.for_target(t), t.data_path("vanilla_game")) == _golden("hidden_defines_149.json")["hidden"]
+
+
+@lru_cache(maxsize=1)
+def _scorer_rows():
+    return E.scorer_rows(T.load("eu5-1.4.9"))
+
+
+def test_scorers_survey_readers():
+    rows = _scorer_rows()
+    addrs = {r["va"] for r in rows}
+    assert 0x147ec6750 in addrs and 0x147edc0b0 in addrs
+    assert 60 <= len(rows) <= 100, len(rows)           # exact count: 77 readers of ai_debug on 1.4.9
+
+
+def test_scorers_tasks_leave_known():
+    tasks = E.scorer_tasks(_scorer_rows())
+    assert "147ec6750" not in tasks                    # described in notes (mark K)
+    assert len(tasks) == len([r for r in _scorer_rows() if r["mark"] != "K"])
+
+
+def test_scorers_grep():
+    lines = E.scorer_text(_scorer_rows(), "Estimated Utility from taxbase")
+    assert [ln.split()[0] for ln in lines] == ["147edc0b0"]
