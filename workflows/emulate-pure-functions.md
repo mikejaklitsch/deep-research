@@ -18,7 +18,8 @@ EOF
 ```
 
 - Reset the heap per call (`e.reset_heap()`) when you run thousands of calls.
-- `call(..., limit=2_000_000)` stops runaway code. An error names the faulting RIP: that is a global, TLS or heap read.
+- `call(..., limit=2_000_000)` stops runaway code (it raises `NoReturn`). An error names the faulting RIP: that is a
+  global, TLS or heap read.
 
 ## Test a port
 
@@ -28,6 +29,29 @@ EOF
    with the emulator bit for bit. Fix the port until all match.
 4. Pointer captures (a lambda that holds an object pointer) do not work offline. Test those functions on snapshots of
    game memory (`live-replay-judge.md`).
+
+## Judge a port with rk judge fn
+
+Steps 2 and 3 above as one command. Write the port as a kernel that declares the function's inputs and outputs, then
+let `rk judge fn` build random cases on the exe image, run the real function and the kernel on each, and give one
+verdict:
+
+```
+rk -t eu5-1.4.9 judge fn 0x14819b1a0 tests/golden/judge_fn/k_14819b1a0.py --cases 1000 --mutants
+14819b1a0 PASS 1000/1000 distinct 906 (min 500)
+mutants: 4/4 killed
+```
+
+- `ARGS = [Out(8), I64(lo, hi), Block(I64(...), ...)]`: values, pointers to fresh blocks, output buffers (0xcc filled).
+  `DEFINES = {va: I64(lo, hi)}` seeds the defines the function reads. Any spec can be `lambda c: ...` (c.rnd, c.x, c.v).
+- `STUBS = {callee_va: lambda x, a: ...}` replaces a callee by `ret` and supplies its result (cost tables, flags).
+- `OUT = [Mem(0), Ret(8)]`; `run(x, a)` returns `None` for an output the function leaves unwritten.
+- `MIN_DISTINCT`: fewer distinct outputs over the cases gives WEAK (the cases did not exercise the port).
+- Cases the real call cannot finish are reported as `invalid` with the reason (a loop, a random pointer, a jump into
+  data): if most cases are invalid, declare more of the memory layout.
+- The emulator now has a scratch TEB (`__chkstk` needs no stub), flushes unicorn's code cache on `write` and `alloc`
+  (a stub rewritten at a reused heap address runs its new bytes; raw `u.mem_write` does not flush), and raises
+  `NoReturn` when a call hits `limit` instead of returning silently.
 
 ## Limits
 

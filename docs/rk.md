@@ -146,7 +146,19 @@ rk retwidth ADDR...                         # u8, u32 or ? verdict for the retur
 ```
 rk judge split [--cases CASES] CAPTURE...   # split capture rows into cases/<addr>.jsonl and index.json
 rk judge run [--all] [--kernels KERNELS] [--cases CASES] [--recorded] [--json JSON] [ADDR]   # judge kernels against their saved cases
+rk judge fn ADDR KERNEL.py [--cases N] [--seed S] [--rows FILE...] [--limit N] [--json OUT] [--mutants [MAX]]   # judge a kernel against the real function on generated cases
 ```
+
+`judge fn` (rekit/judge/fn.py) judges any function, not only registry lambdas. The kernel file declares the inputs
+(`ARGS` for rcx, rdx, r8, r9 then the stack; `DEFINES` for image globals with ranges; `VALUES` for per-case tables;
+`STUBS` for callees the case supplies) and the outputs (`OUT`: `Ret(bits)`, `Mem(at, size, nowrite=True)`), then
+`run(x, a)` returns one value per output, `None` for "the function wrote nothing there". Case i is built from
+`Random(f"{seed}:{i}")` on the exe image. Verdicts: PASS, WEAK (fewer than `MIN_DISTINCT` distinct outputs),
+missing_input, FAIL. A generated case the real call cannot finish (no return within `--limit`, a read outside the case
+memory, a jump into generated data) is counted as `invalid` with its reason, not judged. `--rows` runs the same kernel
+on snapshot rows (mode "fn": rcx..r9, rsp, stk, base, teb, pages). `--mutants` also judges one-edit mutants of the
+kernel's def bodies and lists the survivors. Examples: tests/golden/judge_fn (pow, the stability stepper, allowed
+maintenance, two inherent lambdas).
 
 ### rec
 

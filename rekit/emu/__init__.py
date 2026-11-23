@@ -15,6 +15,11 @@ appended to `missing` and the access faults. record=True keeps every page read i
 Calling conventions: x64 Win64 (rcx, rdx, r8, r9, then the stack at rsp+0x28); x86 cdecl or stdcall (all on the
 stack), thiscall (ecx, then stack), fastcall (ecx, edx, then stack). The callee's cleanup does not matter: the call
 ends when it returns to a sentinel address. VEX moves and vzeroupper run through the AVX shim (avx.py).
+A call that has not returned when `limit` instructions have run raises (NoReturn), naming where it was.
+Thread block (x64): a backend without a TEB (Image) gets a scratch one whose stack base and limit are the emulator's
+stack, so __chkstk and other gs:/fs: stack reads work without a stub.
+Code written through write() or alloc() is flushed from unicorn's translation cache, so a stub rewritten at a
+reused heap address runs its new bytes (raw u.mem_write does not flush: use write()).
 """
 import struct
 
@@ -29,6 +34,11 @@ LAYOUT = {
     64: (0x7ff0_0000_0000 - 0x200000, 0x100000, 0x7ff0_0000_0000 - 0x2000000, 0x1000000, 0x7ff0_0000_0000 - 0x3000000),
     32: (0x7f000000, 0x100000, 0x7e000000, 0x1000000, 0x7d000000),
 }
+TEB_OFF = 0x2000      # the scratch TEB lives in the sentinel's mapping, this far past the return address
+
+
+class NoReturn(RuntimeError):
+    """The called function did not return within the instruction limit (a loop, or a jump into data)."""
 ARGREGS = {64: ("rcx", "rdx", "r8", "r9"), "thiscall": ("ecx",), "fastcall": ("ecx", "edx"), "cdecl": (),
            "stdcall": ()}
 
@@ -51,7 +61,7 @@ class Emulator:
         self.u = u = Uc(UC_ARCH_X86, UC_MODE_64 if self.bits == 64 else UC_MODE_32)
         u.mem_map(self.stack, self.stack_sz, UC_PROT_ALL)
         u.mem_map(self.heap, self.heap_sz, UC_PROT_ALL)
-        u.mem_map(self.ret, PAGE, UC_PROT_ALL)
+        u.mem_map(self.ret, 4 * PAGE, UC_PROT_ALL)
         u.mem_write(self.ret, b"\xf4")
         self.brk = self.heap
         self.mapped = set()
@@ -63,9 +73,18 @@ class Emulator:
             self._ensure(a, len(data), fill_missing=True)
             u.mem_write(a, data)
         u.hook_add(UC_HOOK_MEM_UNMAPPED, self._fault)
-        teb = backend.teb(tid)
+        teb = backend.teb(tid) or (self._scratch_teb() if self.bits == 64 else 0)   # x86 FS needs a GDT: not done
         if teb:
             u.reg_write(ux.UC_X86_REG_GS_BASE if self.bits == 64 else ux.UC_X86_REG_FS_BASE, teb)
+
+    def _scratch_teb(self):
+        """An NT_TIB at ret + TEB_OFF: ExceptionList -1, StackBase and StackLimit the scratch stack, Self."""
+        teb, ps = self.ret + TEB_OFF, self.psize
+        fmt = "<Q" if ps == 8 else "<I"
+        for i, v in enumerate((self.mask, self.stack + self.stack_sz, self.stack)):
+            self.u.mem_write(teb + ps * i, struct.pack(fmt, v))
+        self.u.mem_write(teb + 6 * ps, struct.pack(fmt, teb))
+        return teb
 
     # ---- addresses ----------------------------------------------------------------------------------------------
     def in_pref(self, va):
@@ -129,6 +148,7 @@ class Emulator:
         except UcError:
             self._ensure(addr, len(data), fill_missing=True)
             self.u.mem_write(addr, bytes(data))
+        self.u.ctl_remove_cache(addr, addr + max(len(data), 1))
 
     def q(self, addr):
         return struct.unpack("<q", self.read(addr, 8))[0]
@@ -161,7 +181,20 @@ class Emulator:
         self.u.mem_write(p, b"\0" * n)
         for i, v in enumerate(qwords):
             self.u.mem_write(p + 8 * i, struct.pack("<Q", v & (1 << 64) - 1))
+        self.u.ctl_remove_cache(p, p + n)
         return p
+
+    def stub(self, va, fn=None):
+        """Replace the function at va by a `ret` and run fn(emu) first (its non-None result goes to rax/eax).
+        The hook stays for the emulator's life; use it for callees whose result a judge case supplies."""
+        a = self.g(va) if self.in_pref(va) else va
+        self.write(a, b"\xc3")
+
+        def h(uc, addr, size, _):
+            v = fn(self) if fn else None
+            if v is not None:
+                uc.reg_write(self.R_AX, v & self.mask)
+        self.u.hook_add(UC_HOOK_CODE, h, begin=a, end=a)
 
     def reset_heap(self):
         self.brk = self.heap
@@ -213,6 +246,12 @@ class Emulator:
             while True:
                 try:
                     u.emu_start(pc, self.ret, count=limit)
+                    ip = u.reg_read(self.R_IP)
+                    if ip != self.ret and (peek or self.stopped is None):
+                        where = self.pref(ip) if self.in_image(ip) else ip
+                        what = "in the image" if self.in_image(ip) else (
+                            "in heap data" if self.heap <= ip < self.heap + self.heap_sz else "outside the image")
+                        raise NoReturn(f"did not return within {limit} instructions: at {where:#x} ({what})")
                     break
                 except UcError as e:
                     if (peek or self.stopped is None) and "INSN_INVALID" in str(e) and avx.step(self):

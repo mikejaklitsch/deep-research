@@ -204,3 +204,6 @@ def add_cli(sub):
                    help="take the truth from the recorded values instead of emulating the real function")
     c.add_argument("--json", help="also write the full verdict entries here")
     c.set_defaults(func=do_run)
+
+    from .fn import add_cli as add_fn
+    add_fn(p)
