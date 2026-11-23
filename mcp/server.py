@@ -21,6 +21,7 @@ from rekit import match as matcher  # noqa: E402
 from rekit import target as T  # noqa: E402
 from rekit.cli import fmt, hexaddr  # noqa: E402
 from rekit.judge import core as judge_core  # noqa: E402
+from rekit.judge.cases import split as judge_split_cases  # noqa: E402
 from rekit.judge import replay as judge_replay  # noqa: E402
 from rekit.judge import rec as judge_rec  # noqa: E402
 from rekit.judge import retwidth  # noqa: E402
@@ -32,6 +33,7 @@ from rekit.judge import seen as judge_seen  # noqa: E402
 from rekit.judge import sentinel as judge_sentinel  # noqa: E402
 from rekit.judge import stats as judge_stats  # noqa: E402
 from rekit import bench as bench_mod  # noqa: E402
+from rekit.emu import for_target as emu_for  # noqa: E402
 
 mcp = FastMCP("rekit", log_level="WARNING")
 
@@ -519,6 +521,90 @@ def eu5_hidden_defines(target: str) -> str:
     """Defines the engine registers that no vanilla defines file declares, as 'NAMESPACE.NAME' (capped at 200 lines)."""
     game = _target(target).data_path("vanilla_game")
     return _limited(eu5_plugin.hidden_defines(_pe(target), game), 200, "no hidden defines")
+
+
+# ---- N10: the static decode flow (rk ghidra tree, annotate files, nav unread and label, scan anyrefs and grep, emu call,
+# judge split) ------------------------------------------------------------------------------------------------------
+
+
+@tool
+def ghidra_tree(target: str, addrs: list[str], depth: int = 1, max_funcs: int = 50, out: str = "") -> str:
+    """Ghidra C for the roots and their callees, breadth first to depth, at most max_funcs functions, in one Ghidra
+    session. Writes f_*.c and calls.tsv into out (default the target's ghidra out folder). Returns the new files."""
+    paths = ghidra.decompile_tree(_target(target), [_va(a) for a in addrs], depth, max_funcs, out or None)
+    return _limited([str(p) for p in paths], 200, "no new files")
+
+
+@tool
+def annotate_files(target: str, paths: list[str], force: bool = False) -> str:
+    """Write <name>.ann.c beside each decompiled f_*.c file, or beside each f_*.c in a folder (callees and globals
+    labelled). Skips a file whose .ann.c is newer unless force is true. Returns the written paths."""
+    ann = annotate.for_target(_target(target))
+    rows = []
+    for p in paths:
+        if os.path.isdir(p):
+            rows.append(f"{ann.tree(p, force)} files in {p}")
+        else:
+            rows.append(ann.file(p, force))
+    return _limited(rows, 200, "nothing to annotate")
+
+
+@tool
+def nav_unread(target: str, addr: str, depth: int = 4, all_funcs: bool = False) -> str:
+    """Functions in the call tree below addr that have no notes yet (mark S, D or U), biggest first. all_funcs also
+    lists helpers with more than 30 callers."""
+    return _limited(nav.unread(_index(target), _va(addr), depth, all_funcs).splitlines(), 200, "nothing unread")
+
+
+@tool
+def nav_label(target: str, addr: str, text: str) -> str:
+    """Add or replace the curated label of the function at addr in the target's labels file (this writes that file).
+    Returns the line written."""
+    return nav.set_label(_index(target), _va(addr), text)
+
+
+@tool
+def anyrefs(target: str, addrs: list[str]) -> str:
+    """Every reference to each address: calls and jumps, code references, and stored pointers with their section."""
+    pe = _pe(target)
+    rows = []
+    for x in addrs:
+        t = _va(x)
+        for r in scan.callers(pe, [t]) + scan.refs(pe, [t]):
+            rows.append(f"{fmt(t)} {r.kind} {fmt(r.site)} func {_fn(r.func)}")
+        for va in pe.ptrs_to(t):
+            rows.append(f"{fmt(t)} ptr {fmt(va)} {pe.section_of(va).name}")
+    return _limited(rows, 200, "no references")
+
+
+@tool
+def scan_grep(target: str, regex: str, opcodes: list[str]) -> str:
+    """Instructions whose 'mnemonic op_str' matches regex, found through the hex opcode bytes they start with (for
+    example ['c3']). Rows: 'address mnemonic operands'; capped at 200 lines."""
+    rows = scan.operand_search(_pe(target), regex=regex, opcodes=[int(x, 16) for x in opcodes])
+    return _limited([f"{fmt(l.address)}  {l.mnemonic} {l.op_str}".rstrip() for l in rows], 200, "no matches")
+
+
+@tool
+def emu_call(target: str, addr: str, args: list[str] = [], conv: str = "cdecl", limit: int = 5_000_000) -> str:
+    """Run the function at addr on the exe image with integer args (decimal or 0x hex). Returns the raw return value
+    and the value masked to the bitness. conv: cdecl, stdcall, thiscall or fastcall (x64 is always Win64)."""
+    if conv not in ("cdecl", "stdcall", "thiscall", "fastcall"):
+        raise ValueError(f"unknown calling convention {conv!r}")
+    x = emu_for(_target(target))
+    r = x.call(_va(addr), *(int(v, 0) for v in args), conv=conv, limit=limit)
+    return f"{r} {fmt(r & x.mask)}"
+
+
+@tool
+def judge_split(target: str, captures: list[str], cases: str = "") -> str:
+    """Split capture jsonl files into cases/<addr>.jsonl and update index.json in the cases folder. The folder is cases
+    when given, else the target's [data] cases, which this writes. Returns 'addr rows' lines."""
+    d = Path(cases) if cases else _target(target).data_path("cases")
+    if not d:
+        raise ValueError("no cases folder: pass cases or set [data] cases in the target")
+    rows = sorted(judge_split_cases(captures, d).items())
+    return _limited([f"{a} {n}" for a, n in rows], 200, "no rows")
 
 
 if __name__ == "__main__":

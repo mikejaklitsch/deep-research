@@ -330,16 +330,18 @@ rk judge run --all                          # judge every case file
 
 Register this command as a stdio server in your MCP client. Every tool except `targets` takes the target name first. Use `targets` to list the names. Errors come back as text that starts with `error:`.
 
-Tools, grouped (39 in total):
+Tools, grouped (59 in total):
 
 - Targets: `targets`
 - PE and bytes: `pe_info`, `func_of`, `cstr`, `find`, `ptrs_to`, `read`
 - Disassembly: `dis_around`, `dis_span`, `dis_before`
-- Ghidra and references: `decompile`, `xrefs`, `refs`, `callers`, `ptrs`, `ops`, `offset`, `entfield`, `luareg`
-- Navigator, annotation and symbols: `nav_known`, `nav_card`, `nav_show`, `nav_search`, `nav_tree`, `nav_callers`, `nav_refs`, `annotate_body`, `symbol_get`, `symbol_list`
-- Matching, judging and replay: `match`, `judge_run`, `width`, `replay`, `rec_spec`
+- Ghidra and references: `decompile`, `xrefs`, `refs`, `callers`, `ptrs`, `ops`, `offset`, `entfield`, `luareg`, `anyrefs`, `scan_grep`, `ghidra_tree`
+- Navigator, annotation and symbols: `nav_known`, `nav_card`, `nav_show`, `nav_search`, `nav_tree`, `nav_callers`, `nav_refs`, `nav_unread`, `nav_label`, `annotate_body`, `annotate_files`, `symbol_get`, `symbol_list`
+- Matching, judging and replay: `match`, `judge_run`, `judge_split`, `width`, `replay`, `rec_spec`, `emu_call`
 - RTTI: `rtti_classes`, `rtti_vtable`, `rtti_owners`
-- EU5: `eu5_define`, `eu5_modifier_global`
+- Seen, sentinels and stats: `seen`, `sentinel_hits`, `haiku_stats`, `fstrings`
+- NTW: `ntw_anim`, `ntw_kvmap`, `ntw_kvrefs`
+- EU5: `eu5_define`, `eu5_modifier_global`, `eu5_card`, `eu5_defines`, `eu5_modifier`, `eu5_define_value`, `eu5_hidden_defines`
 
 ## Safety
 

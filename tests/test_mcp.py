@@ -15,11 +15,12 @@ TOOLS = {"targets", "pe_info", "func_of", "cstr", "find", "ptrs_to", "read", "di
          "rtti_classes", "rtti_vtable", "rtti_owners", "nav_tree", "nav_callers", "nav_refs", "replay", "rec_spec",
          "entfield", "luareg", "eu5_define", "eu5_modifier_global",
          "eu5_defines", "eu5_modifier", "eu5_define_value", "eu5_hidden_defines",
-         "eu5_card", "ntw_anim", "ntw_kvmap", "ntw_kvrefs", "seen", "sentinel_hits", "haiku_stats", "fstrings"}
+         "eu5_card", "ntw_anim", "ntw_kvmap", "ntw_kvrefs", "seen", "sentinel_hits", "haiku_stats", "fstrings",
+         "ghidra_tree", "annotate_files", "nav_unread", "nav_label", "anyrefs", "scan_grep", "emu_call", "judge_split"}
 
 
-async def _with_server(fn):
-    params = StdioServerParameters(command=sys.executable, args=[str(SERVER)], cwd=str(ROOT))
+async def _with_server(fn, env=None):
+    params = StdioServerParameters(command=sys.executable, args=[str(SERVER)], cwd=str(ROOT), env=env)
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
@@ -33,8 +34,8 @@ async def _call(s, tool_name, /, **args):
     return text
 
 
-def _run(fn):
-    return asyncio.run(_with_server(fn))
+def _run(fn, env=None):
+    return asyncio.run(_with_server(fn, env))
 
 
 def test_mcp_tools_listed():
@@ -165,3 +166,57 @@ def test_mcp_eu5_define_value_smoke():
         assert "vtable 0x" in out, out[:300]
         assert (await _call(s, "eu5_define_value", target="eu5-1.4.9", ns="NO", name="SUCH_DEFINE")) == "no define value"
     _run(go)
+
+
+def test_mcp_n10_smoke():
+    """N10 tools on read-only targets. The writing tools get temp paths only; ghidra_tree needs Ghidra."""
+    tmp = Path(tempfile.mkdtemp(prefix="rk-mcp-n10-"))
+
+    async def go(s):
+        refs = await _call(s, "anyrefs", target="eu5-1.4.9", addrs=["0x14c8a1e94"])
+        assert "0x14456aad3" in refs, refs[:300]
+        hits = await _call(s, "scan_grep", target="ntw-1.3.0", regex=r"^mov eax, 0x146d888$", opcodes=["b8"])
+        assert "0x44568c" in hits, hits[:300]
+        ret = await _call(s, "emu_call", target="ntw-1.3.0", addr="0x447480")
+        assert ret.endswith("0x1475d58"), ret
+        assert (await _call(s, "emu_call", target="ntw-1.3.0", addr="0x447480", conv="nope")).startswith("error:")
+        un = await _call(s, "nav_unread", target="ntw-1.3.0", addr="0x7ee750", depth=1)
+        assert un and not un.startswith("error:"), un[:300]
+        src = tmp / "f_14c8a1e94.c"
+        src.write_text("void f_14c8a1e94(void)\n{\n    return;\n}\n", encoding="utf-8")
+        ann = await _call(s, "annotate_files", target="eu5-1.4.9", paths=[str(src)])
+        assert ann == str(tmp / "f_14c8a1e94.ann.c") and (tmp / "f_14c8a1e94.ann.c").exists(), ann
+        cap = tmp / "captures.jsonl"
+        cap.write_text(json.dumps({"fn": "c8a1e94", "kind": "k", "p": 1}) + "\n", encoding="utf-8")
+        cases = tmp / "cases"
+        sp = await _call(s, "judge_split", target="eu5-1.4.9", captures=[str(cap)], cases=str(cases))
+        assert sp == "14c8a1e94 1", sp
+        assert (cases / "index.json").exists() and (cases / "14c8a1e94.jsonl").exists()
+        if not os.environ.get("RK_SKIP_GHIDRA"):
+            out = tmp / "ghidra_out"
+            paths = await _call(s, "ghidra_tree", target="ntw-1.3.0", addrs=["0x7ee750"], depth=1, max_funcs=2,
+                                out=str(out))
+            assert not paths.startswith("error:") and (out / "calls.tsv").exists(), paths[:300]
+        else:
+            print("ghidra_tree skipped (RK_SKIP_GHIDRA)")
+    _run(go)
+
+
+def test_mcp_n10_nav_label_temp_targets():
+    """nav_label writes the labels file of a target. A copy of the eu5-1.4.9 target points at a temp labels file, and
+    the server reads targets from RK_TARGETS_DIR, so the real labels.tsv is never touched."""
+    tmp = Path(tempfile.mkdtemp(prefix="rk-mcp-n10-label-"))
+    labels = tmp / "labels.tsv"
+    labels.write_text("", encoding="utf-8")
+    toml = (ROOT / "targets/eu5-1.4.9.toml").read_text(encoding="utf-8")
+    assert 'labels = "targets/eu5-1.4.9/labels.tsv"' in toml
+    (tmp / "targets").mkdir()
+    (tmp / "targets/eu5-1.4.9.toml").write_text(
+        toml.replace('labels = "targets/eu5-1.4.9/labels.tsv"', f'labels = "{labels}"'), encoding="utf-8")
+    env = {**os.environ, "RK_TARGETS_DIR": str(tmp / "targets")}
+
+    async def go(s):
+        line = await _call(s, "nav_label", target="eu5-1.4.9", addr="0x147ec6750", text="N10 smoke label")
+        assert line == "147ec6750\tN10 smoke label", line
+        assert "N10 smoke label" in labels.read_text(encoding="utf-8")
+    _run(go, env)
