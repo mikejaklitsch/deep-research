@@ -11,6 +11,7 @@ import ast
 import json
 import os
 import re
+import sys
 
 from .. import annotate as A
 from .. import bench as B
@@ -366,26 +367,49 @@ def scorer_rows(t):
     ix = NAV.Index(t)
     readers = sorted({r.func for r in SC.refs(pe, [ai]) if r.func})
     strs = breakdown_strings(pe, readers)
-    return [{"va": a, "size": ix.size.get(a, 0), "mark": ix.mark(a), "label": ix.label(a, 60),
-             "strings": strs.get(a, [])} for a in readers]
+    rows = []
+    for a in readers:
+        size = ix.size.get(a, 0)
+        rows.append({"va": a, "size": size, "mark": ix.mark(a), "label": ix.label(a, 60),
+                     "strings": strs.get(a, []), "kind": scorer_kind(size, a in ix.size, strs.get(a, []))})
+    return rows
 
 
-def scorer_text(rows, grep=""):
-    """One line per row: 'VA  size  mark  label  | first strings'; grep (case-insensitive) keeps rows whose strings or
-    label contain it."""
+UTILITY_WORDS = ("utility", "estimated", "satisfaction", "score")     # breakdown strings of an AI scorer card
+STUB_BYTES = 64
+
+
+def scorer_kind(size, is_start, strings):
+    """'scorer' when a breakdown string of the utility kind (UTILITY_WORDS, any case) is among the function's strings;
+    'stub' when its size is under STUB_BYTES or it is not a function start in the function list; else 'other'."""
+    if any(w in s.lower() for s in strings for w in UTILITY_WORDS):
+        return "scorer"
+    if size < STUB_BYTES or not is_start:
+        return "stub"
+    return "other"
+
+
+SCORER_KINDS = ("scorer", "stub", "other")
+
+
+def scorer_text(rows, grep="", kind=None):
+    """One line per row: 'VA  size  mark  label  | first strings  kind'; grep (case-insensitive) keeps rows whose strings
+    or label contain it; kind keeps one class of scorer_kind."""
     g = grep.lower()
     out = []
     for r in rows:
+        if kind and r["kind"] != kind:
+            continue
         if g and not (g in r["label"].lower() or any(g in s.lower() for s in r["strings"])):
             continue
         ss = " | ".join(r["strings"][:3])
-        out.append(f"{r['va']:x}  {r['size']:6d}  {r['mark']}  {r['label']}  {ss}".rstrip())
+        out.append(f"{r['va']:x}  {r['size']:6d}  {r['mark']}  {r['label']}  {ss}  {r['kind']}".rstrip())
     return out
 
 
 def scorer_tasks(rows):
-    """Task lines (hex, no 0x, one per line) of the rows that nav does not mark K (described)."""
-    return [f"{r['va']:x}" for r in rows if r["mark"] != "K"]
+    """Task lines (hex, no 0x, one per line) of the scorer rows that nav does not mark K (described)."""
+    return [f"{r['va']:x}" for r in rows if r["kind"] == "scorer" and r["mark"] != "K"]
 
 
 # ---- text views for the CLI and MCP tools (rk eu5 defines / modifier / define-value / hidden-defines) -----------------
@@ -452,11 +476,14 @@ def add_cli(sub):
     v.set_defaults(func=lambda a: print("\n".join(define_value_text(PE.for_target(T.load(a.target)), a.ns, a.name, full=a.all))))
     sc = s.add_parser("scorers", help="AI scorers that read ai_debug: size, mark, label, breakdown strings; --tasks writes the rest")
     sc.add_argument("--grep", default="", help="keep rows whose strings or label contain WORD (case-insensitive)")
-    sc.add_argument("--tasks", metavar="FILE", help="write the rows nav does not mark K as wave task lines (hex addresses)")
+    sc.add_argument("--kind", choices=SCORER_KINDS, help="keep one class: scorer (utility breakdown strings), stub (size under "
+                                                        f"{STUB_BYTES} or not a function start), other")
+    sc.add_argument("--tasks", metavar="FILE", help="write the scorer rows nav does not mark K as wave task lines (hex addresses)")
     def scorers_cmd(a):
         t = T.load(a.target)
         rows = scorer_rows(t)
-        print("\n".join(scorer_text(rows, a.grep)) or "no scorers")
+        print("\n".join(scorer_text(rows, a.grep, a.kind)) or "no scorers")
+        print("classes: " + "  ".join(f"{k} {sum(r['kind'] == k for r in rows)}" for k in SCORER_KINDS), file=sys.stderr)
         if a.tasks:
             tasks = scorer_tasks(rows)
             with open(a.tasks, "w", encoding="utf-8") as f:

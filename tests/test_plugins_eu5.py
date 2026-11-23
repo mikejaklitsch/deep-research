@@ -117,9 +117,22 @@ def test_scorers_survey_readers():
 def test_scorers_tasks_leave_known():
     tasks = E.scorer_tasks(_scorer_rows())
     assert "147ec6750" not in tasks                    # described in notes (mark K)
-    assert len(tasks) == len([r for r in _scorer_rows() if r["mark"] != "K"])
+    assert len(tasks) == len([r for r in _scorer_rows() if r["kind"] == "scorer" and r["mark"] != "K"])
 
 
 def test_scorers_grep():
     lines = E.scorer_text(_scorer_rows(), "Estimated Utility from taxbase")
     assert [ln.split()[0] for ln in lines] == ["147edc0b0"]
+
+
+def test_scorers_kind_classes():
+    """Each row has one class; the 1.4.9 survey splits 14 scorer, 19 stub, 44 other. Interface rows (UPGRADE_BUILDING_CTRL,
+    VOTE_CURRENT_THOUGHT) are other; a stub has size under 64 or no function start; no stub holds a utility string."""
+    rows = _scorer_rows()
+    counts = {k: sum(r["kind"] == k for r in rows) for k in E.SCORER_KINDS}
+    assert counts == {"scorer": 14, "stub": 19, "other": 44}, counts
+    assert sum(counts.values()) == len(rows)
+    assert all(r["kind"] == "stub" for r in rows if r["size"] < 64)
+    lines = E.scorer_text(rows, kind="stub")
+    assert len(lines) == 19 and all(ln.endswith("stub") for ln in lines)
+    assert all(ln.endswith(r["kind"]) for ln, r in zip(E.scorer_text(rows), rows))
