@@ -7,12 +7,15 @@
 Ported from tools/eu5re/defines.py and tools/eu5re/modnames.py (goldens: tests/golden/t5b/README.md). modnames.py
 decoded with capstone; here the instruction boundary and length come from rekit.scan.containing.
 """
+import ast
 import json
 import os
 import re
 
 from .. import annotate as A
+from .. import bench as B
 from .. import ghidra as G
+from .. import nav as NAV
 from .. import pe as PE
 from .. import disasm as D
 from .. import rtti as RT
@@ -273,8 +276,83 @@ def card(t, addr, cases=None):
 
 
 def card_text(t, addrs, cases=None):
-    """What `rk eu5 card` prints: the NOTE once, then one card per address, each followed by a blank line."""
-    return CARD_NOTE + "".join(card(t, a, cases) + "\n\n" for a in addrs)
+    """What `rk eu5 card` prints: the NOTE once, then one card per address, each followed by a blank line. An address
+    with a case file gets the LAMBDA card; any other address gets the SCORER card."""
+    cases = _cases(t) if cases is None else cases
+    return CARD_NOTE + "".join((card(t, a, cases) if f"{a:x}" in cases else scorer_card(t, a)) + "\n\n" for a in addrs)
+
+
+# ---- scorer card (N5): a function with no case file, such as an AI scorer ---------------------------------------------
+MODIFIER_PREFIX = "modifier "
+
+
+def _hook_note(ann, va):
+    """The plugin note for a global (define or modifier id), tried in global_hooks order as the annotate pass does."""
+    for h in ann.global_hooks:
+        n = h(va)
+        if n is not None:
+            return n
+    return None
+
+
+def _rip_targets(pe, a, size):
+    """Operand VAs of the RIP-relative instructions in [a, a + size), in address order."""
+    return [ln.target for ln in D.decode(pe, a, size) if "rip" in ln.op_str and ln.target is not None]
+
+
+def breakdown_strings(pe, addrs):
+    """{VA: [printable strings]} that bench.fstrings finds in each function. An AI scorer's debug breakdown text is among
+    them, next to the other strings the function references."""
+    out = {}
+    for line in B.fstrings(pe, addrs):
+        head, lst = line.split("]: ", 1)
+        out[int(head.split()[0], 16)] = ast.literal_eval(lst)
+    return out
+
+
+def _has_calls_cache(t, pe):
+    """True when the cached E8 call graph exists (nav.callers reads it); otherwise callers come from a scan."""
+    return (t.work_dir() / f"calls_e8_{t.md5 or pe.md5}.npz").exists()
+
+
+def scorer_card(t, addr):
+    """Card for a function with no case file: size, callers, vtable slot, breakdown strings, the defines and modifier
+    ids it reads, the line that tests the ai_debug global, and the part count for rk nav show."""
+    pe = PE.for_target(t)
+    ix = NAV.Index(t)
+    a = addr
+    size = ix.size.get(a, 0)
+    L = [f"SCORER {a:x}  size {size} bytes"]
+    if _has_calls_cache(t, pe):
+        n = len(ix.callers.get(a, ()))
+        cl = NAV.callers(ix, a).splitlines() if n else []
+    else:
+        cl = sorted({f"{r.func:08x}" for r in SC.callers(pe, [a]) if r.func})
+        n = len(cl)
+    L.append(f"callers ({n}):" if n else "callers: none (vtable / pointer)")
+    L += ["  " + c for c in cl]
+    own = RT.owners(pe, a, cache=t.work_dir() / "rtti.json")
+    L.append("vtable: " + ("; ".join(f"{k} slot {s} (vtable 0x{vt:x})" for k, vt, s in own) if own else "none"))
+    ss = breakdown_strings(pe, [a]).get(a, [])
+    L.append("breakdown strings: " + (" | ".join(ss[:25]) if ss else "none"))
+    ann = A.for_target(t, pe)
+    notes = [n for n in (_hook_note(ann, va) for va in dict.fromkeys(_rip_targets(pe, a, size))) if n]
+    L.append("defines read: " + (" ".join(sorted({n for n in notes if not n.startswith(MODIFIER_PREFIX)})) or "none"))
+    L.append("modifier ids read: " + (" | ".join(sorted({n[len(MODIFIER_PREFIX):] for n in notes
+                                                       if n.startswith(MODIFIER_PREFIX)})) or "none"))
+    raw = _decompiled(t, a)                 # plain Ghidra text: the global names the gate search needs
+    ai = t.data.get("ai_debug")
+    hit = next(((i, l) for i, l in enumerate((raw or "").splitlines(), 1)
+                if ai and re.search(rf"Ram{ai:016x}(?![0-9a-f])", l)), None)
+    L.append("ai_debug gate: " + (f"line {hit[0]}: {hit[1].strip()[:200]}" if hit else "none"))
+    if ix.code(a) is None:
+        L.append(f"(no decompile: Ghidra wrote no f_{a:x}.c; parts unknown)")
+    else:
+        # nav.show annotates callee labels before it cuts parts, and the labels change the cut (braces in notes count),
+        # so the count comes from its own part header rather than from split_parts on the plain text
+        parts = int(re.search(r"part \d+ of (\d+)", NAV.show(ix, a, part=1)).group(1))
+        L.append(f"parts: {parts} (rk nav show {a:x} --part N, N = 1..{parts})")
+    return "\n".join(L)
 
 
 # ---- text views for the CLI and MCP tools (rk eu5 defines / modifier / define-value / hidden-defines) -----------------
@@ -321,7 +399,8 @@ def add_cli(sub):
     from .. import target as T
     p = sub.add_parser("eu5", help="EU5 views: card, defines, modifier, define-value, hidden-defines")
     s = p.add_subparsers(dest="cmd", required=True)
-    c = s.add_parser("card", help="EU5 lambda card: kind, captured p values, labelled callees, decompile body")
+    c = s.add_parser("card", help="EU5 card: lambda card (kind, captured p values, callees, body) when the address has a "
+                                  "case file, else scorer card (size, callers, vtable, breakdown strings, defines, gate)")
     c.add_argument("addrs", nargs="+")
     c.set_defaults(func=lambda a: print(card_text(T.load(a.target), [hexaddr(x) for x in a.addrs]), end=""))
     d = s.add_parser("defines", help="EU5 define values as 'VA<TAB>NS.NAME', names containing NAME-SUBSTRING")

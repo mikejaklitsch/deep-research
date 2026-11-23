@@ -226,7 +226,7 @@ rk sentinel FN REC                          # blocks that no recorded case of a 
 ### eu5
 
 ```
-rk eu5 card ADDR...                         # EU5 lambda card: kind, captured p values, labelled callees, decompile body
+rk eu5 card ADDR...                         # EU5 card: lambda card (case file) or scorer card (no case file: size, callers, vtable, breakdown strings, defines, ai_debug gate, parts)
 rk eu5 defines [GREP]                       # define values as 'VA<TAB>NS.NAME', names containing GREP
 rk eu5 modifier KEY                         # modifier id global by address (0x...) or by name substring
 rk eu5 define-value NS NAME                 # where a define's value lives: globals with refs and functions, vtable slots

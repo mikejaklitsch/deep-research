@@ -28,7 +28,25 @@ def _check(addr, cases, golden, modifiers=False):
 
 
 def test_card_scorer_147ec6750():
-    _check(0x147ec6750, {}, "card_147ec6750.txt", modifiers=True)
+    # No case file: the SCORER card, not the LAMBDA golden (card_147ec6750.txt predates the scorer card)
+    t = T.load("eu5-1.4.9")
+    if os.environ.get("RK_SKIP_GHIDRA") and not (t.gpath("out") / "f_147ec6750.c").exists():
+        return
+    got = E.card_text(t, [0x147ec6750], {})
+    assert got.count("\nSCORER 147ec6750 ") == 1 and "LAMBDA" not in got
+    assert "parts: " in got and "ai_debug gate: line 286:" in got
+
+
+def test_card_scorer_147edc0b0():
+    t = T.load("eu5-1.4.9")
+    if os.environ.get("RK_SKIP_GHIDRA") and not (t.gpath("out") / "f_147edc0b0.c").exists():
+        return
+    got = E.card_text(t, [0x147edc0b0], {})
+    assert "LAMBDA" not in got and "SCORER 147edc0b0" in got
+    assert "Estimated Utility from taxbase/pop" in got
+    assert "NAI.AI_ROAD_TAX_ESTIMATE_MULTIPLIER" in got
+    assert [ln for ln in got.splitlines() if ln.startswith("callers (")] == ["callers (3):"]
+    assert "parts: 8 (rk nav show 147edc0b0 --part N, N = 1..8)" in got
 
 
 def test_card_lambda_148220f00():
