@@ -220,3 +220,31 @@ def test_mcp_n10_nav_label_temp_targets():
         assert line == "147ec6750\tN10 smoke label", line
         assert "N10 smoke label" in labels.read_text(encoding="utf-8")
     _run(go, env)
+
+
+def test_mcp_refs_marks_unverified_hits():
+    """refs and anyrefs mark code references that are not instruction operands, as rk scan refs does; strict hides
+    them. eu5-1.4.9 0x14809f3c0: two unverified hits (0x147f36337 inside vmovss, 0x14809f338 inside lea)."""
+    from rekit import target as T
+    if not T.load("eu5-1.4.9").exe.exists():
+        print("skipped: the eu5-1.4.9 exe is missing")
+        return
+    addr = "0x14809f3c0"
+
+    async def go(s):
+        return {"refs": await _call(s, "refs", target="eu5-1.4.9", addr=addr),
+                "refs_strict": await _call(s, "refs", target="eu5-1.4.9", addr=addr, strict=True),
+                "any": await _call(s, "anyrefs", target="eu5-1.4.9", addrs=[addr]),
+                "any_strict": await _call(s, "anyrefs", target="eu5-1.4.9", addrs=[addr], strict=True)}
+    out = _run(go)
+    rows = out["refs"].splitlines()
+    marked = [r for r in rows if "[unverified:" in r]
+    unmarked = [r for r in rows if "[unverified:" not in r]
+    assert len(marked) == 2, marked
+    assert [r.split()[2] for r in marked] == ["0x147f36337", "0x14809f338"], marked
+    assert out["refs_strict"].splitlines() == unmarked, out["refs_strict"][:300]
+    any_rows = out["any"].splitlines()
+    any_marked = [r for r in any_rows if "[unverified:" in r]
+    assert len(any_marked) == 2, any_marked
+    assert out["any_strict"].splitlines() == [r for r in any_rows if "[unverified:" not in r]
+    print(f"refs: {len(rows)} hits, {len(marked)} marked; strict {len(unmarked)} lines")

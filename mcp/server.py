@@ -79,6 +79,11 @@ def _fn(f):
     return fmt(f) if f is not None else "none"
 
 
+def _mark(r):
+    """Two spaces and the verify note for a hit that is not an instruction operand (same text as rk scan refs)."""
+    return f"  {r.note}" if r.verified is False else ""
+
+
 @tool
 def targets() -> str:
     """List the known targets, with whether each game executable exists on disk."""
@@ -186,11 +191,14 @@ def xrefs(target: str, addrs: list[str]) -> str:
 
 
 @tool
-def refs(target: str, addr: str) -> str:
-    """Code references to one address (rip-relative, absolute, call and jump sites), with the containing function."""
+def refs(target: str, addr: str, strict: bool = False) -> str:
+    """Code references to one address (rip-relative, absolute, call and jump sites), with the containing function.
+    A hit that is not an instruction operand is marked [unverified: ...]; strict hides those hits."""
     va = _va(addr)
-    rs = scan.refs(_pe(target), [va])
-    return "\n".join(f"{fmt(va)} site {fmt(r.site)} {r.kind} func {_fn(r.func)}" for r in rs) or "no references"
+    pe = _pe(target)
+    rs = scan.verify_all(pe, scan.refs(pe, [va]))
+    return "\n".join(f"{fmt(va)} site {fmt(r.site)} {r.kind} func {_fn(r.func)}{_mark(r)}"
+                     for r in rs if not (strict and r.verified is False)) or "no references"
 
 
 @tool
@@ -564,14 +572,18 @@ def nav_label(target: str, addr: str, text: str) -> str:
 
 
 @tool
-def anyrefs(target: str, addrs: list[str]) -> str:
-    """Every reference to each address: calls and jumps, code references, and stored pointers with their section."""
+def anyrefs(target: str, addrs: list[str], strict: bool = False) -> str:
+    """Every reference to each address: calls and jumps, code references, and stored pointers with their section.
+    Code references that are not instruction operands are marked [unverified: ...]; strict hides them."""
     pe = _pe(target)
     rows = []
     for x in addrs:
         t = _va(x)
-        for r in scan.callers(pe, [t]) + scan.refs(pe, [t]):
+        for r in scan.callers(pe, [t]):
             rows.append(f"{fmt(t)} {r.kind} {fmt(r.site)} func {_fn(r.func)}")
+        for r in scan.verify_all(pe, scan.refs(pe, [t])):
+            if not (strict and r.verified is False):
+                rows.append(f"{fmt(t)} {r.kind} {fmt(r.site)} func {_fn(r.func)}{_mark(r)}")
         for va in pe.ptrs_to(t):
             rows.append(f"{fmt(t)} ptr {fmt(va)} {pe.section_of(va).name}")
     return _limited(rows, 200, "no references")
