@@ -198,10 +198,11 @@ def test_ntw_offscan_any():
 
 # ---- x64 and timing ------------------------------------------------------------------------------------------------
 def _load_factor():
-    """Scale for the timing bound: the 1-minute load average over the CPU count, at least 1 and at most 4. Read at
-    test start. No shared helper exists in tests/ (no other test scales a time bound), so this one is local."""
+    """Scale for the timing bound: the 1-minute load average over a quarter of the CPU count, at least 1 and at most
+    4. Read at test start. A quarter, because the bound failed on 2026-11-23 at load 14 on 16 CPUs (grep 12.3 s idle,
+    over 15 s then): the scans slow down well before every core is busy. Local: no other test scales a time bound."""
     cpus = os.cpu_count() or 1
-    f = min(4.0, max(1.0, os.getloadavg()[0] / cpus))
+    f = min(4.0, max(1.0, os.getloadavg()[0] / max(1.0, cpus / 4)))
     print(f"    load factor {f:.2f} (load1 {os.getloadavg()[0]:.1f}, {cpus} CPUs)")
     return f
 
