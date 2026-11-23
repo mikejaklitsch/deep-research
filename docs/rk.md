@@ -135,6 +135,12 @@ rk nav wave-known TASKS OUT                 # scout wave guard; exit code 3 when
 rk nav decomp ADDR...                       # decompile the missing functions in one Ghidra batch
 ```
 
+`nav callers` on x64 lists every function with a direct E8 call or E9 jump (tail call) to ADDR, from one sweep of
+the exe cached per md5. It does not mark which kind a caller has, and it does not list address-taken references
+(a `lea` of the entry, a vtable or table slot); use `scan ptrs` or `scan refs` for those. `scan refs` is a raw
+byte match on RIP-relative fields with no instruction-boundary check, so it also reports false hits inside other
+instructions. `nav callers` does not report those.
+
 ### retwidth
 
 ```

@@ -681,6 +681,8 @@ def tree(ix, a, depth=3):
 
 
 def callers(ix, a):
+    """Functions with a direct E8 call or E9 jump (tail call) to a. Address-taken references are not listed
+    (see docs/rk.md, nav); the output does not say which kind each caller has."""
     a = ix.func(a)
     return "\n".join(f"{c:08x} {ix.mark(c)} {ix.size.get(c, 0):5d} {ix.label(c)}"
                      for c in sorted(ix.callers.get(a, []))) or "none (vtable / pointer)"

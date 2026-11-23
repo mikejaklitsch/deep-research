@@ -153,3 +153,24 @@ def test_label_concurrent_writers_merge():
     assert not lost, f"{len(lost)} of 200 labels lost or wrong, e.g. {[(f'{a:x}', want[a]) for a in lost[:3]]}"
     kept = [x for x in orig[1:] if x]
     assert all(x in lines for x in kept), "fixture labels were dropped"
+
+
+# Q3: nav callers on 0x14809f3c0 against the direct E8 calls found by disassembly (each site is an instruction start
+# with E8 and its rel32 lands on the target). scan refs also reports 0x147f35be0 and 0x14809f320 for this target; both
+# are false hits (the disp32 sits inside another instruction), so nav callers must not list them.
+Q3_CALLERS = [0x1427c9f50, 0x14300cef0, 0x143eacac0, 0x1440f90b0, 0x1440fe610, 0x1440ff7c0, 0x144106dc0, 0x14410d680,
+              0x144113380, 0x144114850, 0x144119c90, 0x144122740, 0x144128050, 0x144129a80, 0x144129f00, 0x14412eb70,
+              0x14412eff0, 0x1497849a0, 0x149786e50, 0x149787e00]
+
+
+def test_eu5_callers_0x14809f3c0():
+    t = T.load("eu5-1.4.9")
+    if not t.exe.exists():
+        return
+    from rekit.pe import for_target
+    if not (t.work_dir() / f"calls_e8_{(t.md5 or for_target(t).md5)}.npz").exists():
+        return
+    ix = nav.Index(t)
+    got = [int(l.split()[0], 16) for l in nav.callers(ix, 0x14809f3c0).splitlines()]
+    assert got == Q3_CALLERS, [f"{a:x}" for a in got]
+    assert 0x147f35be0 not in got and 0x14809f320 not in got
