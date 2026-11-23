@@ -459,14 +459,59 @@ def search(ix, pattern, limit=200):
             "no matches") + f"\n(searched labels, Ghidra names and {len(ix.files)} decompiled functions)"
 
 
+LABELS_HEADER = "# addr<TAB>label (curated; ntw-nav label ADDR TEXT)\n"
+
+
+def _update_labels_file(path, a, text):
+    """Locked read-modify-write of a two-column labels file: under an exclusive flock on the sidecar <path>.lock,
+    re-read the file, set the one address, write a temp file beside it and os.replace it over the file. Keeps the
+    file's leading comment lines (the default header when it has none). Returns the merged {addr: Symbol}."""
+    import fcntl
+    import stat
+    import tempfile
+    from . import symbols as S
+    path = str(path)
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            header, syms, mode = [], {}, None
+            if os.path.exists(path):
+                mode = stat.S_IMODE(os.stat(path).st_mode)
+                with open(path, encoding="utf-8", errors="replace") as r:
+                    for line in r:
+                        if not syms and line.startswith("#"):
+                            header.append(line)
+                        s = S.parse_line(line)
+                        if s:
+                            syms[s.addr] = s
+            syms[a] = S.parse_line(f"{a:x}\t{text}\n")
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".labels-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as w:
+                    w.write("".join(header) or LABELS_HEADER)
+                    for k in sorted(syms):
+                        w.write(f"{k:08x}\t{syms[k].text}\n")
+                os.chmod(tmp, mode if mode is not None else 0o644)
+                os.replace(tmp, path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+    return syms
+
+
 def set_label(ix, a, text):
-    """Add or replace a curated label in the target's [data] labels file (two-column form). Returns the line."""
+    """Add or replace a curated label in the target's [data] labels file (two-column form). Returns the line.
+    The write is a locked merge with the file on disk, and the index takes the merged set."""
     a = ix.func(a)
+    merged = _update_labels_file(ix.t.data_path("labels"), a, text)
+    for k, s in merged.items():
+        ix.symbols.set(s)
+        if not (ix.blind and s.text.startswith("?")):
+            ix.labels[k] = s.text
     ix.labels[a] = text
-    with open(ix.t.data_path("labels"), "w") as w:
-        w.write("# addr<TAB>label (curated; ntw-nav label ADDR TEXT)\n")
-        for k in sorted(ix.labels):
-            w.write(f"{k:08x}\t{ix.labels[k]}\n")
     return f"{a:08x}\t{ix.labels[a]}"
 
 

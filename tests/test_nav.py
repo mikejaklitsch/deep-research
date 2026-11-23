@@ -93,3 +93,51 @@ def test_eu5_card_smoke():
     c = nav.card(ix, a)
     assert c.startswith(f"== {a:08x} ") and "calls:" in c, c[:400]
     assert re.search(r"^  14[0-9a-f]{7} [KSDUL] ", c, re.M)
+
+
+N15_CHILD = r'''
+import os, sys, time
+sys.path[:0] = [sys.argv[1], os.path.join(sys.argv[1], "tests")]
+import test_nav as N
+from rekit import nav
+w, lab, d = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+ix = nav.Index(N._ntw(labels=lab))          # each process reads the file once, then writes 25 labels from its index
+open(os.path.join(d, f"ready{w}"), "w").close()
+while not os.path.exists(os.path.join(d, "go")):
+    time.sleep(0.002)
+for i in range(25):
+    a = 0x20000000 + (w * 25 + i) * 0x10
+    nav.set_label(ix, a, f"worker {w} label {i}")
+    assert ix.labels[a] == f"worker {w} label {i}"
+'''
+
+
+def test_label_concurrent_writers_merge():
+    """N15: 8 processes add 25 labels each to one labels file at the same time; all 200 survive and the header stays."""
+    import subprocess
+    import sys
+    import time
+    root = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as d:
+        lab = os.path.join(d, "labels.tsv")
+        shutil.copyfile(FX / "root/re/labels.tsv", lab)
+        orig = open(lab, encoding="utf-8").read().splitlines()
+        env = dict(os.environ, PYTHONPATH=str(root), RK_SKIP_GHIDRA="1")
+        procs = [subprocess.Popen([sys.executable, "-c", N15_CHILD, str(root), str(w), lab, d], env=env,
+                                  stderr=subprocess.PIPE) for w in range(8)]
+        deadline = time.time() + 120
+        while not all(os.path.exists(os.path.join(d, f"ready{w}")) for w in range(8)):
+            assert time.time() < deadline and all(p.poll() is None for p in procs), "a writer died before the start"
+            time.sleep(0.01)
+        open(os.path.join(d, "go"), "w").close()
+        for p in procs:
+            _, err = p.communicate(timeout=300)
+            assert p.returncode == 0, err.decode(errors="replace")[-800:]
+        lines = open(lab, encoding="utf-8").read().splitlines()
+    assert lines[0] == orig[0], f"header changed: {lines[0]!r}"
+    got = {int(x.split("\t")[0], 16): x.split("\t", 1)[1] for x in lines[1:] if x and not x.startswith("#")}
+    want = {0x20000000 + (w * 25 + i) * 0x10: f"worker {w} label {i}" for w in range(8) for i in range(25)}
+    lost = sorted(a for a in want if got.get(a) != want[a])
+    assert not lost, f"{len(lost)} of 200 labels lost or wrong, e.g. {[(f'{a:x}', want[a]) for a in lost[:3]]}"
+    kept = [x for x in orig[1:] if x]
+    assert all(x in lines for x in kept), "fixture labels were dropped"
