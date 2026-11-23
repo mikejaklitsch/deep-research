@@ -234,7 +234,8 @@ class PE:
     def functions(self):
         """Sorted list of (start VA, end VA) of every known function (pdata entries are chunks on x64)."""
         if self.bits == 64 and len(self.pdata):
-            return [(self.base + int(b), self.base + int(e)) for b, e, _ in self.pdata]
+            a = self.pdata[:, :2].astype(np.uint64) + np.uint64(self.base)
+            return list(zip(a[:, 0].tolist(), a[:, 1].tolist()))
         s, e = self._load_x86_funcs()
         return list(zip(s, e))
 

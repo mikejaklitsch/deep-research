@@ -59,3 +59,27 @@ def test_targets_fingerprint():
     for n in ("eu5-1.4.9", "ntw-1.3.0"):
         t = T.load(n)
         assert for_target(t).md5 == t.md5, n
+
+
+def _functions_before_n13(pe):
+    """Frozen copy of PE.functions() from before N13: the oracle for the numpy version. Do not change."""
+    if pe.bits == 64 and len(pe.pdata):
+        return [(pe.base + int(b), pe.base + int(e)) for b, e, _ in pe.pdata]
+    s, e = pe._load_x86_funcs()
+    return list(zip(s, e))
+
+
+def test_functions_match_old_loop():
+    """PE.functions() equals the old per-row loop (same list, order and values) on eu5-1.4.9 (x64 .pdata) and on
+    ntw-1.3.0 (x86, path unchanged). Skipped for a target whose exe is not on this machine."""
+    for name in ("eu5-1.4.9", "ntw-1.3.0"):
+        t = T.load(name)
+        if not t.exe.exists():
+            print(f"skipped {name} (no exe at {t.exe})")
+            continue
+        pe = for_target(t)
+        got, want = pe.functions(), _functions_before_n13(pe)
+        assert type(got) is list and type(want) is list, name
+        assert len(got) == len(want), (name, len(got), len(want))
+        assert got == want, name
+        assert {type(v) for entry in got for v in entry} <= {int}, name
