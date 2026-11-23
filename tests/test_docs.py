@@ -1,5 +1,6 @@
-"""T15: docs/rk.md. Every `rk` line inside a code block must parse: `rk <subcommand path> --help` exits 0.
-Only --help runs, so no Ghidra or Frida session starts. The file must not contain an em dash."""
+"""T15: docs. Every `rk` line inside a code block of a doc file must parse: `rk <subcommand path> --help` exits 0.
+Doc files: README, best-practices, docs/, workflows/, projects/, briefs/, agents/, targets/*/README.md.
+Only --help runs, so no Ghidra or Frida session starts. No doc file may contain an em dash."""
 import re
 import shlex
 import subprocess
@@ -7,15 +8,20 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DOC = ROOT / "docs" / "rk.md"
-EM_DASH = "—"
+DOC_GLOBS = ["README.md", "best-practices.md", "docs/*.md", "workflows/*.md", "projects/*.md", "briefs/*.md",
+             "agents/*.md", "targets/*/README.md"]
+EM_DASH = "\u2014"
 WORD = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
-def doc_commands():
+def doc_files():
+    return sorted({p for g in DOC_GLOBS for p in ROOT.glob(g)})
+
+
+def doc_commands(doc):
     """Each `rk ...` line in a fenced code block, without its trailing '# purpose' comment."""
     out, in_code = [], False
-    for line in DOC.read_text(encoding="utf-8").splitlines():
+    for line in doc.read_text(encoding="utf-8").splitlines():
         if line.lstrip().startswith("```"):
             in_code = not in_code
             continue
@@ -39,20 +45,22 @@ def help_argv(line):
 
 
 def test_docs_commands_parse():
-    cmds = doc_commands()
-    assert cmds, "no rk commands found in docs/rk.md"
-    bad = []
-    for line in cmds:
-        argv = help_argv(line)
-        r = subprocess.run([sys.executable, "-m", "rekit.cli", *argv], cwd=ROOT, capture_output=True,
-                           text=True, timeout=120)
-        if r.returncode != 0:
-            tail = (r.stderr or r.stdout).strip().splitlines()[-1:]
-            bad.append(f"{line!r} -> rk {' '.join(argv)} exit {r.returncode} {tail}")
+    checked, bad = 0, []
+    for doc in doc_files():
+        for line in doc_commands(doc):
+            checked += 1
+            argv = help_argv(line)
+            r = subprocess.run([sys.executable, "-m", "rekit.cli", *argv], cwd=ROOT, capture_output=True,
+                               text=True, timeout=120)
+            if r.returncode != 0:
+                tail = (r.stderr or r.stdout).strip().splitlines()[-1:]
+                bad.append(f"{doc.relative_to(ROOT)}: {line!r} -> rk {' '.join(argv)} exit {r.returncode} {tail}")
+    assert checked, "no rk commands found in the doc files"
     assert not bad, "\n".join(bad)
-    print(f"{len(cmds)} commands checked")
+    print(f"{checked} commands in {len(doc_files())} doc files checked")
 
 
 def test_docs_no_em_dash():
-    bad = [i for i, line in enumerate(DOC.read_text(encoding="utf-8").splitlines(), 1) if EM_DASH in line]
+    bad = [f"{doc.relative_to(ROOT)}:{i}" for doc in doc_files()
+           for i, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1) if EM_DASH in line]
     assert not bad, f"em dash on lines {bad}"

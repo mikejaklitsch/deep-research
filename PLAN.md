@@ -12,7 +12,7 @@ moved; the retire rule also searches ntw-train.
 Progress: T0a, T1, T3, T4 done (14/14 tests). Haiku passed T3 first try in 2 min (84k tokens); the Haiku column
 stands. T4 (Opus, 15 min, 124k tokens): decompiles byte-identical to the old wrappers on both targets; NTW session
 6 to 7 s, EU5 session about 40 s. Found: the old wrappers' MAXMEM never applied (Ghidra 12 reads
-GHIDRA_HEADLESS_MAXMEM), so old sessions ran with a 2G heap. T2 goldens partly captured (3 empty outputs to redo).
+GHIDRA_HEADLESS_MAXMEM), so old sessions ran with a 2G heap. T2 goldens partly captured (3 empty outputs at first; all 12 now have content, see tests/golden/t2/README.md).
 
 ## Rules for every task
 

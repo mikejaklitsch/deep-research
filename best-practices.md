@@ -80,8 +80,8 @@ Rules learned on EU5 1.3.11 to 1.4.9 and NTW 1.3.0.0. Each rule cost a crash, a 
   A month tick between them drops the match rate sharply.
 - A replay case needs the whole stack of the thread, from rsp to the stack top. EU5 lambdas read an evaluation
   context on their callers' frames.
-- Unicorn 2.1 has no AVX. `live_emu.py` (no rk command yet) emulates the `vmov*` moves and `vzeroupper` that the game
-  uses.
+- Unicorn 2.1 has no AVX. The AVX shim is `rekit/emu/avx.py`: it emulates the `vmov*` moves and `vzeroupper` that the
+  game uses. `live_emu.py` (no rk command yet) emulates them too.
 
 ## Agents
 

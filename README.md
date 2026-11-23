@@ -8,7 +8,6 @@ unicorn emulation. Used on EU5 (x64, clang) and Napoleon: Total War (32-bit, MSV
 | `best-practices.md` | Rules and pitfalls. Read it before you hook a live game |
 | `workflows/` | One file per task (list below) |
 | `docs/rk.md` | The `rk` command line (rekit) and the rekit MCP server: every command and tool |
-| `tools/` | Copies of the scripts, with a README. The live versions stay at their source paths |
 | `projects/eu5.md`, `projects/ntw.md` | Per game: exe copies, Ghidra projects, decompile output, findings docs |
 
 ## Quick start for a new binary

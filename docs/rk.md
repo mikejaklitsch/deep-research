@@ -40,6 +40,8 @@ rk dis span START END                       # every instruction in [START, END)
 rk dis before [-n N] ADDR...                # the N instructions ending at each ADDR
 ```
 
+`dis around` and `dis before` can fail with "no instruction boundary" inside very large functions. `dis span` reads the range directly and works there.
+
 ### ghidra
 
 ```
@@ -65,6 +67,8 @@ rk scan anyrefs ADDR...                     # calls, jumps, code references and 
 rk scan entfield [--calls] PTR FIELD...     # reads of [REG + FIELD] after each load of [X + PTR]
 rk scan luareg                              # luaL_Reg-style name and function tables in data sections
 ```
+
+`scan offset` without `--any` lists only writes whose mnemonic is on its write list, so VEX stores such as `vmovdqu [reg+OFF], ymm0` are missed. Use `--any` to see them.
 
 ### symbols
 
@@ -106,6 +110,8 @@ rk rtti classes [--grep GREP]               # class keys with their vtable VAs
 rk rtti vtable NAME                         # vtable VA, slot and function VA for each vtable of a class
 rk rtti owner ADDR                          # class, vtable VA and slot for each vtable slot holding a function
 ```
+
+On EU5 the class keys end in an `@unity_...` suffix, so `rtti vtable` needs the full name. Find it with `rk -t eu5-1.4.9 rtti classes | grep NAME`.
 
 ### match
 
@@ -340,4 +346,4 @@ Tools, grouped (39 in total):
 - **Ghidra memory.** Each Ghidra session gets a heap set by `RK_GHIDRA_MAXMEM`. The variable overrides the target's `maxmem`. Without either, the default is 8G. The tests use 8G too, so a running game keeps its memory. Each call starts one JVM, so batch addresses.
 - **Frida.** `rk frida run` attaches to a live game process. It uses the process of the target named by `-t` (or `$RK_TARGET`). Pass `-t` on every Frida command so the target is explicit. Run it only when you mean to attach.
 - **Writes.** `rk target-add`, `rk nav label`, `rk nav decomp`, `rk ghidra decompile` and `rk annotate files` write files. `rk ghidra typed` does not save anything. `rk waves run --dry` only prints.
-- **Tests.** `RK_SKIP_GHIDRA=1` skips tests that start Ghidra. `RK_SKIP_FRIDA=1` skips the Frida test.
+- **Tests.** `RK_SKIP_GHIDRA=1` skips tests that start Ghidra. `RK_SKIP_FRIDA=1` skips the Frida test. Under load the full `tests/run.py` takes over 30 minutes; run a filtered set with `RK_SKIP_GHIDRA=1 python tests/run.py <name filter>`.
