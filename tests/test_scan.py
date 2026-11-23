@@ -10,6 +10,7 @@ Where an old script was wrong, the test proves it instead of copying it:
   other instructions; rekit's context (disasm.before) is checked against a decode from the function entry.
 """
 import ast
+import os
 import re
 import struct
 import time
@@ -196,8 +197,19 @@ def test_ntw_offscan_any():
 
 
 # ---- x64 and timing ------------------------------------------------------------------------------------------------
+def _load_factor():
+    """Scale for the timing bound: the 1-minute load average over the CPU count, at least 1 and at most 4. Read at
+    test start. No shared helper exists in tests/ (no other test scales a time bound), so this one is local."""
+    cpus = os.cpu_count() or 1
+    f = min(4.0, max(1.0, os.getloadavg()[0] / cpus))
+    print(f"    load factor {f:.2f} (load1 {os.getloadavg()[0]:.1f}, {cpus} CPUs)")
+    return f
+
+
 def test_eu5_scans_timed():
-    """Each scan under 15 s on eu5.exe, and the x64 paths agree with an independent decode."""
+    """Each scan under 15 s on eu5.exe (scaled by the machine load at test start), and the x64 paths agree with an
+    independent decode."""
+    bound = 15 * _load_factor()
     pe = eu5()
     t0 = time.time()
     rs = S.refs(pe, [0x14fc20300])
@@ -214,7 +226,7 @@ def test_eu5_scans_timed():
     t6 = time.time()
     times = {"refs": t1 - t0, "callers": t2 - t1, "ptrs": t3 - t2, "offset": t4 - t3, "ops": t5 - t4, "grep": t6 - t5}
     print("    eu5 timings " + " ".join(f"{k} {v:.1f}s" for k, v in times.items()))
-    assert all(v < 15 for v in times.values()), times
+    assert all(v < bound for v in times.values()), (times, bound)
     assert len(rs) >= 81 and cs, (len(rs), len(cs))
     for r in rs[:20]:
         l = D.decode_at(pe, S.containing(pe, r.site)[0])
