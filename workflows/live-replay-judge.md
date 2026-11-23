@@ -99,14 +99,19 @@ rk -t eu5-1.4.9 judge run --all --perturb 20 --json perturb.json
 148210eb0 WEAK -> PASS near 102/102 all 126/126 distinct 1 -> 38 varied near 96 extreme 24 of 120
 ```
 
-- Each saved case gets N copies with one to three scalar inputs the real run read (game memory, defines) rewritten.
-  The real lambda and the kernel both run on the varied pages; copies the real run cannot finish are dropped and
-  counted by reason.
+- Each saved case gets N copies with one to three scalar inputs the real run read (game memory, defines) rewritten,
+  and N "page" copies with one to three other qwords on the pages it read moved in the NEAR band (the real output
+  stays put; a kernel reading a field the code does not fails). Values the run dereferences are pointers and are
+  never varied. The real lambda and the kernel both run on the varied pages; copies the real run cannot finish are
+  dropped and counted by reason.
 - `FAIL` means a NEAR copy (values in the saved range) failed: the formula is wrong. `FAIL_RANGE` means only EXTREME
   copies (huge magnitudes, I64 limits) failed: a saturation or overflow branch is missing. Game values in 1e5 fixed
   point rarely get there, so fix FAIL first.
+- `CONST`: the real code gave one output on every saved and varied case (enough read copies) and the kernel matches.
+  The function ignores every value the perturbation reaches; that is not a proof it is constant (callee results and
+  untaken branches stay untested), so check its literals against the code.
 - A kernel that stays WEAK has slots that were the same in every real run: literals of the function (kind 2 p1 = 1.0)
-  or values reached only through pointers, which are not varied. Those slots need a capture aimed at them. A kernel
+  or values the perturbation does not reach. Those slots need a capture aimed at them. A kernel
   with one saved case stays WEAK too: N copies of one case are under the thin-evidence floor (30 judged, 25%).
 - A kernel without saved cases (registry lambdas no capture hit) cannot be perturbed: judge it with `rk judge fn` and
   a declared case layout (tests/golden/judge_fn/k_14820ea20.py).

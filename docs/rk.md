@@ -169,14 +169,23 @@ on snapshot rows (mode "fn": rcx..r9, rsp, stk, base, teb, pages). `--mutants` a
 kernel's def bodies and lists the survivors. Examples: tests/golden/judge_fn (pow, the stability stepper, allowed
 maintenance, two inherent lambdas, 14820ea20).
 
-`judge run --perturb N` (rekit/judge/perturb.py) adds N varied copies of every saved case, so a WEAK verdict (a CURVE
+`judge run --perturb N` (rekit/judge/perturb.py) adds 2N varied copies of every saved case, so a WEAK verdict (a CURVE
 slot the same in every capture) can move. The real run of each case is traced for the scalar values it reads on
-saved pages (game memory and writable image sections such as the defines; not pointers, code or constants). A varied
-case rewrites one to three of them with the same variation routine `judge fn` uses (`fn.vary`); a case whose real run
+saved pages (game memory and writable image sections such as the defines; not pointers, code or constants). A value
+is a pointer when it points into the saved pages or the image, or when the run reads within 1 MB above it (it
+dereferences it); pointers are never varied. N "read" cases rewrite one to three of the read values with the same
+variation routine `judge fn` uses (`fn.vary`). N "page" cases rewrite one to three of the other nonzero qwords on the
+pages the run read, in the NEAR band only: the real output stays the same, so they catch a kernel that reads a field
+the code does not. A case whose real run
 cannot finish is dropped by the same rule (no_return, bad_pointer, ran_data, plus no_curve and cpu_fault). Bands: NEAR
 (every varied value within 4x of the saved one or of 1.0, same sign, or zero) and EXTREME (huge values, I64 limits).
 Verdict with perturbation: FAIL when a NEAR case fails (a wrong formula), FAIL_RANGE when only EXTREME cases fail (a
-missing saturation branch), else PASS or WEAK (a PASS on thin varied evidence is WEAK). The line shows before and
+missing saturation branch), else PASS, WEAK (a PASS on thin varied evidence is WEAK; evidence counts the kept "read"
+cases) or CONST. CONST: the real code gave one output on every saved and varied case, with enough kept "read" cases
+(not thin), and the kernel returns it each time. CONST shows the function ignores every scalar the perturbation can
+reach (the values it read, within the drop rules); it does not prove the function constant: values behind pointers,
+callee results that read no varied memory, and branches no case took stay untested, and a kernel that returns the
+right literal for the wrong reason passes. Check a CONST kernel's literals against the code. The line shows before and
 after verdicts, near and all pass counts, distinct outputs before and after, kept cases per band, drops by reason and
 the first failing varied case (band, writes, want, got); `--json` also has a guess at the missing operation. The last
 line is the movement table (`WEAK -> PASS: n; ...`). Without the flag `judge run` is unchanged.
