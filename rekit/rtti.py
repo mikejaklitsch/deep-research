@@ -104,16 +104,36 @@ def classes(pe, cache=None):
     return out
 
 
-def vtable(pe, name, cache=None):
-    """[(vtable VA, [slot function VA, ...])] for a class, or [] when the name is unknown."""
+def _class_keys(name, keys):
+    """Class keys a name refers to. A full key (with '@') is an exact lookup; a bare name matches every key whose
+    part before '@' equals it."""
     key = _key(name)
-    return [(vt, slots) for vt, n, slots in index(pe, cache) if n == key]
+    if "@" in key:
+        return [key] if key in keys else []
+    return sorted(k for k in keys if k.split("@")[0] == key)
+
+
+def vtable(pe, name, cache=None):
+    """[(vtable VA, [slot function VA, ...])] for a class, or [] when the name is unknown. A bare name that matches
+    several classes raises ValueError listing the candidates."""
+    idx = index(pe, cache)
+    keys = _class_keys(name, {n for _, n, _ in idx})
+    if len(keys) > 1:
+        raise ValueError(f"{name!r} matches {len(keys)} classes, use a full name:\n  " + "\n  ".join(keys))
+    if not keys:
+        return []
+    return [(vt, slots) for vt, n, slots in idx if n == keys[0]]
 
 
 def owners(pe, func_va, cache=None):
     """[(class key, vtable VA, slot)] for every vtable slot that holds func_va."""
     hits = [(n, vt, k) for vt, n, slots in index(pe, cache) for k, s in enumerate(slots) if s == func_va]
     return sorted(hits, key=lambda h: (h[1], h[2]))
+
+
+def vtables_at(pe, va, cache=None):
+    """[(class key, vtable VA)] for the vtable that starts at va (a vtable address, not a function)."""
+    return [(n, vt) for vt, n, _ in index(pe, cache) if vt == va]
 
 
 # ---- CLI -----------------------------------------------------------------------------------------------------------
@@ -151,8 +171,13 @@ def add_cli(sub):
 
     def cmd_owner(a):
         pe, cache = ctx(a)
-        for name, vt, k in owners(pe, hexaddr(a.addr), cache):
+        va = hexaddr(a.addr)
+        hits = [(n, vt, str(k)) for n, vt, k in owners(pe, va, cache)]
+        hits += [(n, vt, "vtable") for n, vt in vtables_at(pe, va, cache)]
+        if not hits:
+            raise ValueError(f"no owner found for {fmt(va)}: not in any vtable slot and not a vtable address")
+        for name, vt, k in hits:
             print(name, fmt(vt), k)
     c = p.add_parser("owner", help="class, vtable VA and slot for each vtable slot holding a function")
-    c.add_argument("addr", help="function VA")
+    c.add_argument("addr", help="function VA, or a vtable VA (slot reads 'vtable')")
     c.set_defaults(func=cmd_owner)

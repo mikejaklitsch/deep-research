@@ -125,3 +125,53 @@ def test_cache_roundtrip():
         a = R.classes(pe, f)
         assert f.exists()
         assert R.classes(pe, f) == a
+
+
+def test_vtable_bare_name():
+    """A bare class name finds its one class (same vtables as the full name); a bare name shared by several classes
+    raises ValueError that lists them."""
+    if not T.load("eu5-1.4.9").exe.exists():
+        print("skipped test_vtable_bare_name (no eu5-1.4.9 exe)")
+        return
+    pe = _eu5()
+    want = R.vtable(pe, "CTickTask_AIEconomyMonthly@unity_ba2d86b8c6920c90ab0bf60bddaabe6f")
+    assert want, "full name lost"
+    assert R.vtable(pe, "CTickTask_AIEconomyMonthly") == want
+    try:
+        R.vtable(pe, "exception")
+    except ValueError as e:
+        assert "exception@std" in str(e) and "exception@boost" in str(e), str(e)
+    else:
+        raise AssertionError("bare name shared by several classes did not raise")
+
+
+def test_owner_vtable_and_slot():
+    """rtti owner on a vtable address names its class ('vtable'); on a slot function it names the class and slot;
+    on an address that is neither it exits 1 with 'no owner found' on stderr."""
+    import contextlib
+    import io
+    from rekit.cli import main
+    if not T.load("eu5-1.4.9").exe.exists():
+        print("skipped test_owner_vtable_and_slot (no eu5-1.4.9 exe)")
+        return
+    pe = _eu5()
+    full = "CTickTask_AIEconomyMonthly@unity_ba2d86b8c6920c90ab0bf60bddaabe6f"
+    vt, slots = R.vtable(pe, full)[0]
+    assert R.vtables_at(pe, vt) == [(full, vt)]
+    assert (full, vt, 0) in R.owners(pe, slots[0])
+
+    def run(va):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["-t", "eu5-1.4.9", "rtti", "owner", hex(va)])
+        return buf.getvalue().splitlines()
+    assert f"{full} 0x{vt:x} vtable" in run(vt)
+    assert f"{full} 0x{vt:x} 0" in run(slots[0])
+    miss = 0x147f66d20                  # the large function's entry: a function, not a slot or a vtable
+    assert not R.owners(pe, miss) and not R.vtables_at(pe, miss)
+    try:
+        run(miss)
+    except SystemExit as e:
+        assert e.code == 1
+    else:
+        raise AssertionError("owner of a non-owned address did not exit 1")
