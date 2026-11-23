@@ -82,6 +82,18 @@ def test_label_and_wave_known():
     assert "ALREADY WRITTEN about 64f790" in open(out).read().splitlines()[0]
 
 
+def test_label_same_address_replaces():
+    """Q2: a second label for an address that already has one replaces it (newest text wins); no second line."""
+    d = tempfile.mkdtemp(prefix="rk-t7a.")
+    lab = os.path.join(d, "labels.tsv")
+    shutil.copyfile(FX / "root/re/labels.tsv", lab)
+    t = _ntw(labels=lab)
+    assert nav.run(t, ["label", "0x401715", "first text"])[0] == "00401710\tfirst text"
+    assert nav.run(t, ["label", "0x401715", "second text"])[0] == "00401710\tsecond text"
+    rows = [ln for ln in open(lab, encoding="utf-8").read().splitlines() if ln.split("\t")[0] == "00401710"]
+    assert rows == ["00401710\tsecond text"], rows
+
+
 def test_eu5_card_smoke():
     if os.environ.get("RK_SKIP_GHIDRA") and not Path(os.path.expanduser("~/ghidra_proj149/tree")).exists():
         return
