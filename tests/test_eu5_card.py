@@ -46,7 +46,8 @@ def test_card_scorer_147edc0b0():
     assert "Estimated Utility from taxbase/pop" in got
     assert "NAI.AI_ROAD_TAX_ESTIMATE_MULTIPLIER" in got
     assert [ln for ln in got.splitlines() if ln.startswith("callers (")] == ["callers (3):"]
-    assert "parts: 8 (rk nav show 147edc0b0 --part N, N = 1..8)" in got
+    # The part count follows the decompile and the labels, so check only that the hint agrees with itself.
+    assert re.search(r"parts: (\d+) \(rk nav show 147edc0b0 --part N, N = 1\.\.\1\)", got), got[:300]
 
 
 def test_card_lambda_148220f00():

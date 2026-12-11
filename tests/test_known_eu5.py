@@ -1,14 +1,15 @@
 """N1: EU5 written notes count in the known guard, run on the frozen N16 fixture (tests/golden/fixtures/n16): a notes
-folder of short invented notes and a copy of targets/eu5-1.4.9.toml that points notes and mention_files at it. The
-fixture holds 0x147ec6750 on 6 lines, 0x1482534d0 on 1 line and never 0x147edc0b0, so nav.known, the wave guard and the
-known hook are checked against fixed counts. One smoke test stays on the real target: its notes folders must exist and
-nav known 0x147ec6750 must return at least one line (skipped when the folders are missing)."""
+folder of short invented notes, an empty labels file, and a copy of targets/eu5-1.4.9.toml that points at them. The
+tests read the fixture notes to find which lines name each address, and check that nav.known, the wave guard and the
+known hook report exactly those lines. One smoke test stays on the real target: its notes folders must exist and
+nav known 0x147ec6750 must return at least one line."""
 import contextlib
 import dataclasses
 import os
 import tempfile
 from pathlib import Path
 
+from local_data import need, need_target
 from rekit import known_hook as H, nav, target as T, waves
 
 FX_TARGETS = Path(__file__).parent / "golden/fixtures/n16/targets"
@@ -29,6 +30,7 @@ def _targets_dir(d):
 
 
 def _eu5():
+    need(FX_TARGETS, FX_NOTES)
     with _targets_dir(FX_TARGETS):
         return T.load("eu5-1.4.9")
 
@@ -39,12 +41,18 @@ def test_known_eu5_notes_point_at_the_fixture():
     assert notes == [str(FX_NOTES)], notes
 
 
-def test_known_eu5_fixture_counts():
-    t = _eu5()
-    ix = nav.Index(t)
-    assert len(nav.known(ix, 0x147ec6750)) == 6
-    assert len(nav.known(ix, 0x1482534d0)) == 1
-    assert nav.known(ix, 0x147edc0b0) == []
+def _written(a):
+    """(note file, line no) of every fixture note line that names the address as FUN_x or 0xx."""
+    h = f"{a:x}"
+    return sorted((f.name, n) for f in FX_NOTES.glob("*.md")
+                  for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+                  if f"FUN_{h}" in line or f"0x{h}" in line)
+
+
+def test_known_eu5_finds_every_written_line():
+    ix = nav.Index(_eu5())
+    for a in (0x147ec6750, 0x1482534d0, 0x147edc0b0):
+        assert sorted(h[:2] for h in nav.known(ix, a)) == _written(a), hex(a)
 
 
 def test_known_eu5_wave_guard_skips_known_only():
@@ -56,7 +64,7 @@ def test_known_eu5_wave_guard_skips_known_only():
 def test_known_eu5_hook_context_names_the_block():
     t = _eu5()
     text = H.context("FUN_147ec6750", [t], set())
-    assert "KNOWN 147ec6750: 6 line(s)" in text, text[:300]
+    assert f"KNOWN 147ec6750: {len(_written(0x147ec6750))} line(s)" in text, text[:300]
 
 
 def test_known_eu5_ai_notes_are_found():
@@ -73,9 +81,7 @@ def test_known_eu5_ai_notes_are_found():
 def test_known_eu5_real_target_smoke():
     # the one live test: the real target's notes folders exist and nav known finds the block
     with _targets_dir(T.ROOT / "targets"):
+        need_target("eu5-1.4.9")
         t = T.load("eu5-1.4.9")
-    missing = [str(p) for p in t.notes_dirs() if not p.is_dir()]
-    if missing:
-        print(f"SKIP real EU5 notes folders missing: {missing}")
-        return
+    need(*t.notes_dirs())
     assert len(nav.known(nav.Index(t), 0x147ec6750)) >= 1
