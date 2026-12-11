@@ -1,4 +1,5 @@
 """T13: mcp/server.py through a real MCP stdio client. Ghidra tools run only when RK_SKIP_GHIDRA is not set."""
+from local_data import need_target
 import asyncio, glob, json, os, sys, tarfile, tempfile
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
@@ -39,6 +40,7 @@ def _run(fn, env=None):
 
 
 def test_mcp_tools_listed():
+    need_target("eu5-1.4.9")
     async def go(s):
         names = {t.name for t in (await s.list_tools()).tools}
         assert names == TOOLS, f"tool set differs: {sorted(names ^ TOOLS)}"
@@ -56,6 +58,7 @@ def test_mcp_errors_are_text():
 
 
 def test_mcp_pe_eu5():
+    need_target("eu5-1.4.9")
     async def go(s):
         t = "eu5-1.4.9"
         assert "bits 64" in await _call(s, "pe_info", target=t)
@@ -72,6 +75,7 @@ def test_mcp_pe_eu5():
 
 
 def test_mcp_disasm_ntw():
+    need_target("ntw-1.3.0")
     async def go(s):
         t = "ntw-1.3.0"
         span = await _call(s, "dis_span", target=t, start="0x401710", end="0x401730")
@@ -85,6 +89,7 @@ def test_mcp_disasm_ntw():
 
 
 def test_mcp_new_tools_smoke():
+    need_target("eu5-1.4.0", "eu5-1.4.9", "ntw-1.3.0")
     async def go(s):
         hits = await _call(s, "refs", target="eu5-1.4.9", addr="0x14c8a1e94")
         assert "site 0x14456aad3" in hits, hits[:300]      # disp field of the instruction at 0x14456aad0
@@ -100,6 +105,7 @@ def test_mcp_new_tools_smoke():
 
 
 def test_mcp_t13_2_smoke():
+    need_target("eu5-1.4.9", "ntw-1.3.0")
     async def go(s):
         tree = await _call(s, "nav_tree", target="ntw-1.3.0", addr="0x7ee750")
         assert "7ee750" in tree, tree[:300]
@@ -116,6 +122,7 @@ def test_mcp_t13_2_smoke():
 
 
 def test_mcp_t13_3_smoke():
+    need_target("eu5-1.4.9", "ntw-1.3.0")
     async def go(s):
         card = await _call(s, "eu5_card", target="eu5-1.4.9", addr="0x148220f00")
         assert "LAMBDA 148220f00" in card, card[:300]
@@ -142,6 +149,7 @@ def test_mcp_t13_3_smoke():
 
 
 def test_mcp_ghidra_ntw():
+    need_target("ntw-1.3.0")
     if os.environ.get("RK_SKIP_GHIDRA"):
         print("skipped (RK_SKIP_GHIDRA)")
         return
@@ -158,6 +166,7 @@ def test_mcp_ghidra_ntw():
 
 
 def test_mcp_eu5_define_value_smoke():
+    need_target("eu5-1.4.9")
     async def go(s):
         out = await _call(s, "eu5_define_value", target="eu5-1.4.9", ns="NAI", name="AI_LOCAL_POPULATION_CAPACITY_UTILITY")
         gold = json.loads((G / "define_value_149_NAI_AI_LOCAL_POPULATION_CAPACITY_UTILITY.json").read_text(encoding="utf-8"))
@@ -169,6 +178,7 @@ def test_mcp_eu5_define_value_smoke():
 
 
 def test_mcp_n10_smoke():
+    need_target("eu5-1.4.9", "ntw-1.3.0")
     """N10 tools on read-only targets. The writing tools get temp paths only; ghidra_tree needs Ghidra."""
     tmp = Path(tempfile.mkdtemp(prefix="rk-mcp-n10-"))
 

@@ -3,6 +3,7 @@
 Ports of the old ~/tools/eu5re/win/ checks (t_one, t_diff, snap_handler replay, t_p3, t_avx, ver) to Frozen and
 Image data. t_r14 compared captured stack bytes with the live game's memory, so it has no frozen form.
 """
+from local_data import need
 import json
 import random
 import sys
@@ -104,6 +105,7 @@ def test_avx_image():
 
 def test_curve_matches_old_emu():
     """FUN_147e97210 (curve evaluator, kinds 0 to 5) equals old emu.py on 1,000 seeded inputs, errors included."""
+    need(G / "capture.py")
     sys.path.insert(0, str(G))
     import capture
     x = emu_for("eu5-1.4.9")

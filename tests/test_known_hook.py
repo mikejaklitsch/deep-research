@@ -16,6 +16,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from local_data import need
 from rekit import known_hook as H, nav, target as T
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +37,7 @@ def _ntw(labels=None):
 
 def _toml_dir():
     """A targets dir holding the fixture NTW target as a file, for the subprocess (stdin JSON) runs."""
+    need(FX)
     d = tempfile.mkdtemp(prefix="rk-t7c.")
     q = lambda p: '"' + str(p) + '"'
     r = FX / "root"
